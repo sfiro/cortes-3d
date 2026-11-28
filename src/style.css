@@ -104,3 +104,7 @@ main { overflow: hidden; }
 .panelHead { align-items: center; gap: 6px; }
 .panelHead b { flex: 1; }
 #panelToggle { padding: 0 6px; line-height: 18px; }
+.estimate { margin: 8px 0 2px; padding: 8px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--line); line-height: 1.55; }
+.estimate:empty { display: none; }
+.estimate b { color: var(--accent); }
+.estimate .big { font-size: 15px; color: var(--good); font-weight: 700; }

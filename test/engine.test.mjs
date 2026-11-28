@@ -4,6 +4,7 @@ import { setWasm, M } from '../src/engine/context.js';
 import { buildManifold, toBuffers } from '../src/engine/repair.js';
 import { manualCut, gridCut, radialCut, maxRadiusAround } from '../src/engine/cuts.js';
 import { finalize } from '../src/engine/connectors.js';
+import { hollowPiece, hollowModel } from '../src/engine/hollow.js';
 import { searchPartition, applyPartition, fitsPrinter } from '../src/engine/modular.js';
 import { boxCenter, transformPlane, mat4Mul, mat4Rotate, mat4Scale, aroundPivot } from '../src/engine/geom.js';
 
@@ -95,6 +96,48 @@ check('modular: conectores', fin.contacts.length >= applied.pieces.length - 1, `
   const f0 = finalize(cut.pieces, cut.planes, { type: 'pin' });
   check('transformar (rotar + escala no uniforme) conserva los contactos', f.contacts.length === f0.contacts.length && f.contacts.length > 0,
     `contactos antes=${f0.contacts.length} después=${f.contacts.length}`);
+}
+
+// Vaciado (hollow)
+{
+  const cube = Manifold.cube([100, 100, 100], true);
+  const t = performance.now();
+  const h = hollowPiece(cube, { wall: 3 });
+  const hits = h.manifold.rayCast([0, 0, 200], [0, 0, 0]);
+  const wallTop = (hits[1].distance - hits[0].distance) * 200;
+  const expectedRemoved = 94 ** 3;
+  check('hollow: cubo 100 mm con pared 3 mm', Math.abs(wallTop - 3) < h.cell && Math.abs(h.removedVolume - expectedRemoved) / expectedRemoved < 0.03,
+    `pared=${wallTop.toFixed(2)} mm, quitado=${(h.removedVolume / 1000).toFixed(0)} cm³ (teórico ${(expectedRemoved / 1000).toFixed(0)}) (${(performance.now() - t).toFixed(0)} ms)`);
+  const thin = hollowPiece(Manifold.cube([100, 100, 4], true), { wall: 3 });
+  check('hollow: pieza más delgada que 2 paredes queda maciza', !thin.hollowed);
+  const drained = hollowPiece(Manifold.sphere(50, 96), { wall: 2, drainHoles: 2, drainDiameter: 4 });
+  check('hollow: agujeros de escape conectan la cavidad con el exterior', drained.drains === 2 && drained.manifold.decompose().length === 1, `drenajes=${drained.drains}`);
+
+  // Flujo real: vaciar el modelo ENTERO, cortar la cáscara y tapar las caras de corte en el paso 4
+  const hm = hollowModel(manifold, { wall: 3 });
+  const cutH = gridCut([hm.shell.simplify(0)], hm.shell.boundingBox(), [2, 1, 2], [0, 0, 0]);
+  const noCaps = finalize(cutH.pieces, cutH.planes, { type: 'pin' });
+  check('vaciado entero + cortes sin tapas: anillos sin sitio para conectores', noCaps.stats.connectors === 0 && noCaps.stats.faceTooSmall > 0,
+    `conectores=${noCaps.stats.connectors}`);
+  // Un corte que NO atraviesa el hueco (solo la pared del fondo) debe dejar el hueco dentro de su
+  // pieza, no como "pieza" aparte (decomposeAll no debe separar el hueco cerrado)
+  const bottom = manualCut([hm.shell.simplify(0)], { center: [0, 0, 1.5], n: [0, 0, 1], u: [1, 0, 0], infinite: true });
+  const sumB = bottom.pieces.reduce((a, m) => a + m.volume(), 0);
+  check('cortar la cáscara sin atravesar el hueco: 2 piezas y el hueco sigue dentro',
+    bottom.pieces.length === 2 && bottom.pieces.every((m) => m.volume() > 0) && Math.abs(sumB - hm.shell.volume()) / hm.shell.volume() < 0.01,
+    `piezas=${bottom.pieces.length} volúmenes=${bottom.pieces.map((m) => (m.volume() / 1000).toFixed(0)).join(' + ')} cm³ (cáscara ${(hm.shell.volume() / 1000).toFixed(0)})`);
+
+  // Con el modelo macizo original como referencia, los conectores van en la pared con refuerzos
+  const sh = finalize(cutH.pieces, cutH.planes, { type: 'pin', shell: { solid: manifold } });
+  const shellVol = Math.abs(hm.shell.volume());
+  const finalVol = sh.pieces.reduce((a, m) => a + Math.abs(m.volume()), 0);
+  check('vaciado entero + refuerzos: hay conectores y las piezas siguen huecas',
+    sh.stats.connectors > 0 && sh.stats.bosses === 2 * sh.stats.connectors && finalVol < shellVol * 1.1 && sh.labels.length === sh.pieces.length && sh.pieces.every((m) => m.status() === 'NoError'),
+    `conectores=${sh.stats.connectors} refuerzos=${sh.stats.bosses} (+${(sh.stats.bossVolume / 1000).toFixed(1)} cm³) cáscara=${(shellVol / 1000).toFixed(0)} cm³ final=${(finalVol / 1000).toFixed(0)} cm³ macizo=${(manifold.volume() / 1000).toFixed(0)} cm³ números=${sh.labels.length}`);
+  // Los refuerzos no deben asomar fuera del modelo original
+  const outside = sh.pieces.reduce((a, m) => { const d = m.subtract(manifold); const v = Math.abs(d.volume()); return a + v; }, 0);
+  const pinsVol = sh.stats.connectors * Math.PI * 2.5 * 2.5 * 9; // los pines sí sobresalen de su pieza (entran en la otra)
+  check('los refuerzos quedan dentro del modelo original', outside < pinsVol * 1.2, `fuera=${outside.toFixed(0)} mm³ (pines ≈ ${pinsVol.toFixed(0)})`);
 }
 
 process.exit(failures ? 1 : 0);

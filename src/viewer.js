@@ -20,6 +20,9 @@ export class Viewer {
     this.container = container;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.localClippingEnabled = true;
+    // Vista de sección: recorta todo lo que está por encima de una altura (para ver el vaciado)
+    this.sectionPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1e9);
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -124,7 +127,7 @@ export class Viewer {
   }
 
   setPieces(pieces) {
-    for (const m of this.meshes) { m.geometry.dispose(); m.material.dispose(); }
+    for (const m of this.meshes) { m.geometry.dispose(); m.material.dispose(); m.children.forEach((c) => c.userData.back && c.material.dispose()); }
     this.piecesGroup.clear();
     this.meshes = pieces.map((p, i) => {
       const indexed = new THREE.BufferGeometry();
@@ -134,8 +137,14 @@ export class Viewer {
       const g = toCreasedNormals(indexed, (35 * Math.PI) / 180);
       indexed.dispose();
       const color = p.kind === 'dowel' ? new THREE.Color(0xdddddd) : pieceColor(i);
-      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05, flatShading: false });
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05, clippingPlanes: [this.sectionPlane] });
       const mesh = new THREE.Mesh(g, mat);
+      // Caras traseras en un tono oscuro: con la vista de sección, lo que se ve "por dentro"
+      // (paredes cortadas y cavidad del vaciado) se distingue del exterior.
+      const back = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: color.clone().multiplyScalar(0.35), side: THREE.BackSide, clippingPlanes: [this.sectionPlane] }));
+      back.userData.back = true;
+      back.raycast = () => {};
+      mesh.add(back);
       mesh.userData = { center: new THREE.Vector3(...p.center), baseColor: color.clone(), kind: p.kind };
       this.piecesGroup.add(mesh);
       return mesh;
@@ -173,11 +182,11 @@ export class Viewer {
    */
   setMarkers(markers = [], visible = true) {
     for (const m of this.meshes) {
-      for (const c of m.children.slice()) { c.geometry.dispose(); m.remove(c); }
+      for (const c of m.children.slice()) if (c.userData.marker) { c.geometry.dispose(); m.remove(c); }
     }
     this._markerCount = markers.length;
     if (!this._markerMats) {
-      const mk = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, depthWrite: false });
+      const mk = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, depthWrite: false, clippingPlanes: [this.sectionPlane] });
       this._markerMats = { pin: mk(0xffc531, 0.95), hole: mk(0xff3355, 0.55) };
     }
     const up = new THREE.Vector3(0, 1, 0);
@@ -201,7 +210,57 @@ export class Viewer {
     for (const m of this.meshes) for (const c of m.children) if (c.userData.marker) c.visible = v;
   }
 
-  setExplode(f) { this.explode = f; this._layout(); }
+  /**
+   * Vista previa del vaciado: la cavidad se dibuja en naranja y las piezas se vuelven
+   * semitransparentes para verla dentro. null = quitar la vista previa.
+   */
+  setCavityPreview(buf) {
+    if (this.cavityMesh) {
+      this.scene.remove(this.cavityMesh);
+      this.cavityMesh.geometry.dispose();
+      this.cavityMesh.material.dispose();
+      this.cavityMesh = null;
+    }
+    const show = !!(buf && buf.indices.length);
+    if (show) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(buf.positions, 3));
+      g.setIndex(new THREE.BufferAttribute(buf.indices, 1));
+      g.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({ color: 0xff8a3d, roughness: 0.7, side: THREE.DoubleSide, clippingPlanes: [this.sectionPlane] });
+      this.cavityMesh = new THREE.Mesh(g, mat);
+      this.cavityMesh.raycast = () => {};
+      this.scene.add(this.cavityMesh);
+    }
+    this._setGhost(show);
+  }
+
+  /** Piezas semitransparentes (para ver la cavidad dentro). */
+  _setGhost(on) {
+    for (const m of this.meshes) {
+      m.material.transparent = on;
+      m.material.opacity = on ? 0.3 : 1;
+      m.material.depthWrite = !on;
+      m.material.needsUpdate = true;
+      for (const c of m.children) if (c.userData.back) c.visible = !on;
+    }
+  }
+
+  setExplode(f) {
+    this.explode = f;
+    this._layout();
+    // El hueco está en coordenadas del modelo armado: con vista explosionada se oculta
+    if (this.cavityMesh && f > 0) this.setCavityPreview(null);
+  }
+
+  /** f = 0..1 de la altura del modelo; 1 = sin corte. */
+  setSection(f) {
+    if (!this.modelBox || f >= 1) { this.sectionPlane.constant = 1e9; return; }
+    const z0 = this.modelBox.min[2], z1 = this.modelBox.max[2];
+    // Con la vista explosionada las piezas suben; se corta en coordenadas del mundo
+    const lift = this.explode * (this.modelCenter.z - z0) * 2;
+    this.sectionPlane.constant = z0 + f * (z1 - z0 + lift);
+  }
 
   _layout() {
     // Vista explosionada: cada pieza se aleja del centro del modelo según su propio centro.

@@ -14,6 +14,12 @@
 import { M, free } from './context.js';
 import { dot, worldToPlane, planeToWorld, planePointToWorld, scale, add, pointInPolygons, distToPolygons } from './geom.js';
 import { textCrossSection } from './font.js';
+import { pickPoints } from './regions.js';
+import { uniquePlanes } from './planes.js';
+
+export { uniquePlanes };
+
+export { pickPoints };
 
 export const DEFAULT_CONNECTOR_OPTS = {
   type: 'pin',          // 'pin' (macho-hembra), 'dowel' (clavija suelta), 'none'
@@ -25,6 +31,7 @@ export const DEFAULT_CONNECTOR_OPTS = {
   count: 'auto',        // número por contacto ('auto' o número)
   labels: true,         // grabar número de pieza
   labelDepth: 0.6,      // mm
+  shell: null,          // modelo vaciado: { solid } = modelo macizo original (conectores en la pared con refuerzo)
 };
 
 function signedRange(m, plane) {
@@ -35,19 +42,6 @@ function signedRange(m, plane) {
     lo = Math.min(lo, d); hi = Math.max(hi, d);
   }
   return [lo, hi];
-}
-
-/** Quita planos repetidos (mismo plano con normal igual u opuesta). */
-export function uniquePlanes(planes) {
-  const out = [];
-  for (const p of planes) {
-    const dup = out.some((q) => {
-      const d = dot(p.normal, q.normal);
-      return (d > 0.99999 && Math.abs(p.offset - q.offset) < 1e-4) || (d < -0.99999 && Math.abs(p.offset + q.offset) < 1e-4);
-    });
-    if (!dup) out.push(p);
-  }
-  return out;
 }
 
 /**
@@ -84,75 +78,6 @@ export function findContacts(pieces, planes, { eps = 0.01, minArea = 1 } = {}) {
   return contacts;
 }
 
-/** Elige puntos para conectores dentro de una región: lejos del borde y separados entre sí. */
-export function pickPoints(region, clearance, count, spacing, avoid = [], avoidDist = 0) {
-  const inset = region.offset(-clearance, 'Round');
-  if (inset.isEmpty()) { free(inset); return []; }
-  const regionPolys = region.toPolygons();
-  const comps = inset.decompose();
-  free(inset);
-  const result = [];
-  for (const comp of comps) {
-    const polys = comp.toPolygons();
-    const b = comp.bounds();
-    const w = b.max[0] - b.min[0], h = b.max[1] - b.min[1];
-    const step = Math.max(Math.max(w, h) / 24, 0.2);
-    const cands = [];
-    for (let x = b.min[0] + step / 2; x <= b.max[0]; x += step) {
-      for (let y = b.min[1] + step / 2; y <= b.max[1]; y += step) {
-        const p = [x, y];
-        if (!pointInPolygons(p, polys)) continue;
-        if (avoid.some((q) => Math.hypot(q[0] - x, q[1] - y) < avoidDist)) continue;
-        cands.push({ p, edge: distToPolygons(p, regionPolys) });
-      }
-    }
-    if (!cands.length) {
-      // Región muy delgada: usamos un vértice del propio contorno interior.
-      if (polys[0]?.length) cands.push({ p: polys[0][0], edge: clearance });
-      else continue;
-    }
-    const n = count === 'auto' ? (comp.area() > (spacing * 2) ** 2 ? 2 : 1) : count;
-    let chosen;
-    cands.sort((p, q) => q.edge - p.edge);
-    if (n <= 1) {
-      // Un solo conector: el punto más alejado del borde (la zona más gruesa de la cara).
-      chosen = [cands[0].p];
-    } else {
-      // Varios: k-means (Lloyd) sobre los puntos válidos => quedan repartidos de forma pareja
-      // (en un disco, 2 quedan enfrentados y 3 en triángulo). Se inicia con muestreo del más lejano.
-      let centers = [cands[0].p];
-      while (centers.length < n && centers.length < cands.length) {
-        let best = null, bestD = -1;
-        for (const c of cands) {
-          const d = Math.min(...centers.map((q) => Math.hypot(q[0] - c.p[0], q[1] - c.p[1])));
-          if (d > bestD) { bestD = d; best = c.p; }
-        }
-        centers.push(best);
-      }
-      for (let it = 0; it < 12; it++) {
-        const acc = centers.map(() => [0, 0, 0]);
-        for (const c of cands) {
-          let k = 0, kd = Infinity;
-          centers.forEach((q, j) => { const d = Math.hypot(q[0] - c.p[0], q[1] - c.p[1]); if (d < kd) { kd = d; k = j; } });
-          acc[k][0] += c.p[0]; acc[k][1] += c.p[1]; acc[k][2]++;
-        }
-        centers = centers.map((q, j) => (acc[j][2] ? [acc[j][0] / acc[j][2], acc[j][1] / acc[j][2]] : q));
-      }
-      // Ajustar cada centro al punto válido más cercano (el centroide podría caer fuera de una región cóncava)
-      chosen = [];
-      for (const q of centers) {
-        let best = null, bd = Infinity;
-        for (const c of cands) { const d = Math.hypot(q[0] - c.p[0], q[1] - c.p[1]); if (d < bd) { bd = d; best = c.p; } }
-        if (best && chosen.every((r) => Math.hypot(r[0] - best[0], r[1] - best[1]) >= spacing)) chosen.push(best);
-      }
-      if (!chosen.length) chosen = [cands[0].p];
-    }
-    result.push(...chosen);
-  }
-  free(comps);
-  return result;
-}
-
 /** Espesor de una pieza a partir de un punto en una dirección (usando rayos). */
 function thickness(m, origin, dir, maxLen = 1000) {
   const start = add(origin, scale(dir, 0.02));
@@ -160,6 +85,57 @@ function thickness(m, origin, dir, maxLen = 1000) {
   const hits = m.rayCast(start, end);
   if (!hits.length) return 0;
   return hits[0].distance * maxLen;
+}
+
+/**
+ * Puntos para conectores en un anillo (cara de corte de un modelo vaciado): dentro de la sección
+ * maciza original (a Rb del borde exterior, para que el refuerzo no asome) y a menos de 0,8·Rb del
+ * anillo (para que el refuerzo quede pegado a la pared).
+ */
+function shellPoints(solid, plane, ring, Rb, count, avoid = [], avoidDist = 0) {
+  const local = solid.transform(worldToPlane(plane));
+  const S = local.slice(0);
+  free(local);
+  const inner = S.offset(-Rb, 'Round');
+  const near = ring.offset(Rb * 0.8, 'Round');
+  const cand = inner.intersect(near);
+  free(S, inner, near);
+  if (cand.isEmpty()) { free(cand); return []; }
+  // Cantidad automática según el tamaño del anillo
+  const b = ring.bounds();
+  const diag = Math.hypot(b.max[0] - b.min[0], b.max[1] - b.min[1]);
+  const n = count === 'auto' ? (diag > 30 * Rb ? 3 : diag > 10 * Rb ? 2 : 1) : count;
+  const pts = pickPoints(cand, 0, n, Rb * 3, avoid, avoidDist);
+  free(cand);
+  return pts;
+}
+
+/** Refuerzo cilíndrico (z0..z1 en el sistema local del conector), recortado al modelo macizo original. */
+function bossSolid(R, z0, z1, at, solid) {
+  const { Manifold } = M();
+  const c = Manifold.cylinder(z1 - z0, R, R, 40).translate([0, 0, z0]);
+  const w = c.transform(at);
+  const clipped = w.intersect(solid);
+  free(c, w);
+  return clipped;
+}
+
+/** El refuerzo debe tocar su propia pieza y no invadir ninguna otra. */
+function bossFits(boss, own, pieces) {
+  if (boss.isEmpty()) return false;
+  const bb = boss.boundingBox();
+  for (let j = 0; j < pieces.length; j++) {
+    const pb = pieces[j].boundingBox();
+    if (pb.min[0] > bb.max[0] || pb.max[0] < bb.min[0] || pb.min[1] > bb.max[1] || pb.max[1] < bb.min[1] || pb.min[2] > bb.max[2] || pb.max[2] < bb.min[2]) {
+      if (j === own) return false;
+      continue;
+    }
+    const x = boss.intersect(pieces[j]);
+    const v = Math.abs(x.volume());
+    free(x);
+    if (j === own ? v < 0.01 : v > 0.01) return false;
+  }
+  return true;
 }
 
 /** Sólido del conector en coordenadas locales del plano: eje a lo largo de z, de z0 a z1. */
@@ -191,7 +167,7 @@ export function finalize(pieces, planes, userOpts = {}, onProgress = () => {}) {
   const contacts = findContacts(pieces, planes, { minArea: 0.05 });
   onProgress(`Contactos encontrados: ${contacts.length}`);
   // Estadísticas para explicar al usuario qué pasó (y por qué faltan conectores si faltan)
-  const stats = { contacts: contacts.length, connectors: 0, faceTooSmall: 0, tooThin: 0 };
+  const stats = { contacts: contacts.length, connectors: 0, faceTooSmall: 0, tooThin: 0, bosses: 0, bossVolume: 0, shell: !!o.shell };
   const markers = []; // geometría de los conectores para resaltarlos en el visor
 
   const adds = pieces.map(() => []);
@@ -204,24 +180,36 @@ export function finalize(pieces, planes, userOpts = {}, onProgress = () => {}) {
     contacts.forEach((c, ci) => {
       const { plane, a, b, region } = c;
       const r = o.radius, tol = o.tolerance;
-      const pts = pickPoints(region, r + tol + o.wall, o.count, r * 5);
-      if (!pts.length) stats.faceTooSmall++;
       const toWorld = planeToWorld(plane);
       const n = plane.normal, nNeg = scale(n, -1);
+      // Modelo vaciado: la cara de contacto es un anillo del grosor de la pared. Los conectores se
+      // ponen junto a la pared con un REFUERZO (cilindro macizo pegado a su cara interior).
+      const Rb = r + tol + o.wall;              // radio del refuerzo
+      const Lb = o.depth + o.wall + 2 * tol + 1; // largo del refuerzo a cada lado del corte
+      const pts = o.shell ? shellPoints(o.shell.solid, plane, region, Rb, o.count) : pickPoints(region, r + tol + o.wall, o.count, r * 5);
+      if (!pts.length) stats.faceTooSmall++;
       let placed = 0;
       for (const p of pts) {
         const wp = planePointToWorld(plane, p);
         // Matriz local→mundo con el origen desplazado al punto del conector
         const at = toWorld.slice();
         at[12] = wp[0]; at[13] = wp[1]; at[14] = wp[2];
-        const roomA = thickness(pieces[a], wp, plane.normal);           // hacia +n (dentro de A)
-        const roomB = thickness(pieces[b], wp, scale(plane.normal, -1)); // hacia −n (dentro de B)
+        let bossA = null, bossB = null;
+        if (o.shell) {
+          bossA = bossSolid(Rb, 0, Lb, at, o.shell.solid);   // dentro de A (lado +)
+          bossB = bossSolid(Rb, -Lb, 0, at, o.shell.solid);  // dentro de B (lado −)
+          // Cada refuerzo debe tocar su pieza y no meterse en ninguna otra
+          if (!bossFits(bossA, a, pieces) || !bossFits(bossB, b, pieces)) { free(bossA, bossB); stats.tooThin++; continue; }
+        }
+        const roomA = thickness(bossA ?? pieces[a], wp, plane.normal);           // hacia +n (dentro de A)
+        const roomB = thickness(bossB ?? pieces[b], wp, scale(plane.normal, -1)); // hacia −n (dentro de B)
+        const skip = () => { free(bossA, bossB); stats.tooThin++; };
                 if (o.type === 'pin') {
           // El pin entra en la pieza que tenga más espacio; la otra lo lleva pegado.
           const intoB = roomB >= roomA;
           const room = intoB ? roomB : roomA;
           const h = Math.min(o.depth, room - o.wall);
-          if (h < Math.max(2, r)) { stats.tooThin++; continue; }
+          if (h < Math.max(2, r)) { skip(); continue; }
           // Marcadores: el pin va en la pieza que lo lleva, el agujero en la otra (mismo cilindro)
           const dir = intoB ? nNeg : n;
           const mid = add(wp, scale(dir, h / 2));
@@ -244,7 +232,7 @@ export function finalize(pieces, planes, userOpts = {}, onProgress = () => {}) {
           }
         } else if (o.type === 'dowel') {
           const half = Math.min(o.depth / 2, roomA - o.wall, roomB - o.wall);
-          if (half < Math.max(2, r)) { stats.tooThin++; continue; }
+          if (half < Math.max(2, r)) { skip(); continue; }
           markers.push({ piece: a, kind: 'hole', center: add(wp, scale(n, half / 2)), dir: n, radius: r + tol, length: half, shape: o.shape });
           markers.push({ piece: b, kind: 'hole', center: add(wp, scale(nNeg, half / 2)), dir: nNeg, radius: r + tol, length: half, shape: o.shape });
           markers.push({ piece: a, kind: 'pin', center: wp, dir: n, radius: r, length: 2 * half - 0.4, shape: o.shape });
@@ -254,6 +242,11 @@ export function finalize(pieces, planes, userOpts = {}, onProgress = () => {}) {
           free(hole);
           const dowel = connectorSolid(o.shape, r, 0, 2 * half - 0.4);
           extras.push({ manifold: dowel, note: `Clavija ${2 * half - 0.4 > 0 ? (2 * half - 0.4).toFixed(1) : 0} mm` });
+        }
+        if (bossA) {
+          adds[a].push(bossA); adds[b].push(bossB);
+          stats.bosses += 2;
+          stats.bossVolume += Math.abs(bossA.volume()) + Math.abs(bossB.volume());
         }
         used2D[ci].push(p);
         placed++;
@@ -283,10 +276,23 @@ export function finalize(pieces, planes, userOpts = {}, onProgress = () => {}) {
         for (let h = 10; h >= 2.5; h *= 0.8) {
           const { cs, width } = textCrossSection(text, h);
           const halfDiag = Math.hypot(width, h) / 2;
-          const pts = pickPoints(c.region, halfDiag + 0.8, 1, 0, used2D[ci], o.radius + o.tolerance + halfDiag + 1);
+          const isA = c.a === idx;
+          const avoidDist = o.radius + o.tolerance + o.wall + halfDiag + 1;
+          // Pieza hueca: el número va en una pequeña placa pegada a la pared, junto al corte
+          const pts = o.shell
+            ? shellPoints(o.shell.solid, c.plane, c.region, halfDiag + 1, 1, used2D[ci], avoidDist)
+            : pickPoints(c.region, halfDiag + 0.8, 1, 0, used2D[ci], o.radius + o.tolerance + halfDiag + 1);
           if (!pts.length) { free(cs); continue; }
           const [px, py] = pts[0];
-          const isA = c.a === idx;
+          if (o.shell) {
+            const at = planeToWorld(c.plane);
+            const wp = planePointToWorld(c.plane, [px, py]);
+            at[12] = wp[0]; at[13] = wp[1]; at[14] = wp[2];
+            const padT = o.labelDepth + 1.5;
+            const pad = bossSolid(halfDiag + 1, isA ? 0 : -padT, isA ? padT : 0, at, o.shell.solid);
+            if (!bossFits(pad, idx, pieces)) { free(pad, cs); continue; }
+            adds[idx].push(pad);
+          }
           const mirrored = isA ? cs.mirror([1, 0]) : cs;
           const moved = mirrored.translate([px, py]);
           const d = o.labelDepth;

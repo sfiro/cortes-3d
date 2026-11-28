@@ -106,6 +106,32 @@
       </div>
       <label class="check"><input type="checkbox" id="tBed" checked /> Apoyar en la cama tras rotar/escalar</label>
       </div>
+
+      <!-- Vaciado: el modelo ENTERO se vacía aquí (antes de cortar). Después se corta la cáscara. -->
+      <div id="hollowBlock" class="lockable">
+        <div class="lockmsg"></div>
+        <div class="subhead">Vaciado (hollow)</div>
+        <div id="hollowNotApplied">
+          <label class="check"><input type="checkbox" id="hEnabled" /> Vaciar el modelo (quitar el relleno interior)</label>
+          <div id="hOpts" hidden>
+            <div class="row">
+              <label>Pared (mm)<input type="number" id="hWall" value="3" min="1.2" step="0.5" /></label>
+              <label>Agujeros de escape<input type="number" id="hDrains" value="0" min="0" max="4" title="En el fondo. Útil en resina para vaciar el líquido." /></label>
+            </div>
+            <div class="row">
+              <label>Diámetro escape (mm)<input type="number" id="hDrainD" value="4" min="1" step="0.5" /></label>
+              <label>&nbsp;<button id="hPreview" style="width:100%;margin-top:3px">Recalcular vista previa</button></label>
+            </div>
+            <div id="hollowEstimate" class="estimate"></div>
+            <button id="hApply" class="primary">Aplicar vaciado</button>
+            <p class="hint">Primero se vacía el objeto entero; luego, en el paso 3, se corta la cáscara. Escala el modelo antes de vaciarlo: después queda bloqueado (la pared cambiaría de grosor).</p>
+          </div>
+        </div>
+        <div id="hollowApplied" hidden>
+          <div id="hollowAppliedInfo" class="estimate"></div>
+          <button id="hRemove" class="ghost">Quitar vaciado</button>
+        </div>
+      </div>
     </section>
 
     <!-- 3. Cortes -->
@@ -182,7 +208,7 @@
 
     <!-- 4. Conectores -->
     <section id="secConn" data-step="4" class="lockable">
-      <h2>4 · Conectores y números</h2>
+      <h2>4 · Conectores, vaciado y números</h2>
       <div class="lockmsg"></div>
       <div class="row">
         <label>Tipo
@@ -208,11 +234,14 @@
         </label>
       </div>
       <label class="check"><input type="checkbox" id="cLabels" checked /> Grabar número de pieza en la cara de corte</label>
+      <div class="subhead">Vaciado</div>
+      <div id="hollowSummary" class="info" style="margin-top:2px"></div>
+      <div class="subhead">Ver</div>
       <label class="check"><input type="checkbox" id="showMarkers" checked /> Resaltar conectores (rayos X: <span style="color:var(--accent2)">pin</span> / <span style="color:var(--bad)">agujero</span>)</label>
       <div id="connReport" class="info"></div>
       <div class="btns">
         <button id="doFinal" class="primary">Generar conectores</button>
-        <button id="undoFinal" class="ghost" hidden>Quitar conectores</button>
+        <button id="undoFinal" class="ghost" hidden>Deshacer paso 4</button>
       </div>
     </section>
 
@@ -235,6 +264,8 @@
       <button id="reset" title="Volver al modelo original">⟲ Reiniciar</button>
       <button id="frame" title="Encuadrar">⤢ Encuadrar</button>
       <label class="explode">Explosionar <input type="range" id="explode" min="0" max="100" value="0" /></label>
+      <label class="explode" title="Corta la vista a una altura para ver el interior (100 = sin corte)">Sección <input type="range" id="section" min="0" max="100" value="100" /></label>
+      <label class="explode" title="Muestra el hueco interior en naranja (con las piezas transparentes). Solo sin vista explosionada."><input type="checkbox" id="showCavities" checked /> Ver hueco</label>
     </div>
     <div id="panel">
       <div class="panelHead"><button id="panelToggle" class="small" title="Plegar / desplegar">▾</button><b>Piezas</b> <span id="pieceCount"></span></div>

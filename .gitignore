@@ -4,3 +4,9 @@ dist
 .claude/
 *.log
 .env*
+
+# Modelos del usuario (no subir a GitHub)
+/*.stl
+/*.STL
+/*.obj
+/*.3mf

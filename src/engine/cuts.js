@@ -10,20 +10,66 @@
 import { M, free } from './context.js';
 import { dot, normalize, cross, alignZ, boxSize, boxCenter } from './geom.js';
 
+/** Invierte la orientación de un sólido (un hueco, que tiene volumen negativo, pasa a ser un sólido normal). */
+function flip(m) {
+  const { Manifold, Mesh } = M();
+  const mesh = m.getMesh();
+  const tv = mesh.triVerts;
+  const rev = new Uint32Array(tv.length);
+  for (let t = 0; t < tv.length; t += 3) { rev[t] = tv[t]; rev[t + 1] = tv[t + 2]; rev[t + 2] = tv[t + 1]; }
+  const nm = new Mesh({ numProp: mesh.numProp, vertProperties: mesh.vertProperties, triVerts: rev });
+  nm.merge();
+  return Manifold.ofMesh(nm);
+}
+
+function boxInside(inner, outer) {
+  return inner.min.every((v, k) => v >= outer.min[k] - 1e-6) && inner.max.every((v, k) => v <= outer.max[k] + 1e-6);
+}
+
 /**
  * Separa piezas que quedaron sueltas (componentes desconectadas) y descarta astillas muy pequeñas.
+ *
+ * Ojo con los modelos vaciados: decompose() separa también un HUECO CERRADO como componente aparte
+ * (con volumen negativo), y la pieza que lo rodea quedaría maciza. Por eso cada hueco se vuelve a
+ * restar de la pieza que lo contiene.
  * @param {Manifold[]} manifolds
  * @param {number} minVolume volumen mínimo para conservar un fragmento
  */
 export function decomposeAll(manifolds, minVolume = 0) {
+  const { Manifold } = M();
   const out = [];
   for (const m of manifolds) {
     if (m.isEmpty()) { free(m); continue; }
     const parts = m.decompose();
     free(m);
+    const solids = [], voids = [];
     for (const p of parts) {
-      if (Math.abs(p.volume()) > minVolume) out.push(p); else free(p);
+      const v = p.volume();
+      if (Math.abs(v) <= minVolume) free(p);
+      else if (v > 0) solids.push(p);
+      else voids.push(p);
     }
+    if (!voids.length) { out.push(...solids); continue; }
+    // Cada hueco va a la pieza más pequeña cuya caja lo contiene
+    const boxes = solids.map((s) => s.boundingBox());
+    const holesOf = solids.map(() => []);
+    for (const vd of voids) {
+      const vb = vd.boundingBox();
+      let best = -1, bestVol = Infinity;
+      solids.forEach((s, i) => {
+        if (!boxInside(vb, boxes[i])) return;
+        const vol = s.volume();
+        if (vol < bestVol) { bestVol = vol; best = i; }
+      });
+      if (best >= 0) holesOf[best].push(flip(vd));
+      free(vd);
+    }
+    solids.forEach((s, i) => {
+      if (!holesOf[i].length) { out.push(s); return; }
+      const u = Manifold.union(holesOf[i]);
+      out.push(s.subtract(u));
+      free(s, u, holesOf[i]);
+    });
   }
   return out;
 }

@@ -32,6 +32,7 @@ function call(cmd, args, transfer = []) {
 const viewer = new Viewer($('viewport'));
 let snap = null;        // última foto del estado del worker
 let busy = false;
+let lastCmd = null;      // último comando del worker (para decidir si recalcular la vista previa del vaciado)
 let tab = 'manual';
 const selection = new Set();
 const hidden = new Set();
@@ -51,6 +52,7 @@ async function run(cmd, args, label, transfer, fresh = false) {
   setStatus(label + '…', true);
   try {
     const res = await call(cmd, args, transfer);
+    lastCmd = cmd;
     if (res.snap) applySnap(res.snap);
     setStatus(`${label}: listo en ${(res.ms / 1000).toFixed(1)} s` + (snap ? ` · ${snap.pieces.length} piezas` : ''));
     return res;
@@ -79,6 +81,10 @@ function applySnap(s) {
   updatePreview();
   viewer.showBed($('showBed').checked, printer());
   fillSize();
+  // Hueco interior: el real (modelo vaciado) o, si aún no se aplicó, la vista previa
+  showCavity();
+  if (lastCmd !== 'previewHollow' && !s.hollow && $('hEnabled').checked && stage() === STAGE.MODEL) schedulePreview();
+  updateHollowUI();
 }
 
 // ---------- Secuencia de pasos ----------
@@ -87,10 +93,12 @@ function applySnap(s) {
 //     calculan sobre el tamaño y orientación definitivos.
 //   · Conectores solo después de cortar: se colocan en las caras de contacto entre piezas, que no
 //     existen hasta cortar. Y no se puede seguir cortando con conectores puestos (un corte nuevo
-//     partiría los pines): hay que "Quitar conectores" primero.
+//     partiría los pines): hay que "Quitar conectores y vaciado" primero.
+//   · Vaciado: el modelo ENTERO se vacía en el paso 2 (antes de cortar) y bloquea mover/rotar/escalar.
+//     Después se corta la cáscara; en el paso 4 los conectores van en la pared con refuerzos locales.
 //   · Exportar solo con el paso 4 hecho (aunque sea "Sin conectores"): ahí se numeran las piezas
 //     y se calcula el orden de montaje.
-// Para volver atrás: Deshacer, Reiniciar o Quitar conectores.
+// Para volver atrás: Deshacer, Reiniciar, Quitar vaciado o Deshacer paso 4.
 const STAGE = { EMPTY: 0, MODEL: 1, CUT: 2, DONE: 3 };
 
 function stage() {
@@ -111,12 +119,16 @@ function updateSteps() {
   lock('transformBlock',
     st === STAGE.EMPTY ? 'Carga un modelo primero.' :
     st >= STAGE.CUT ? 'El modelo ya está cortado. Para moverlo, rotarlo o escalarlo usa Deshacer o Reiniciar (se pierden los cortes).' : '');
+  lock('hollowBlock',
+    st === STAGE.EMPTY ? 'Carga un modelo primero.' :
+    st >= STAGE.CUT ? 'El vaciado se decide antes de cortar. Para cambiarlo usa Deshacer hasta antes del primer corte.' : '');
+  if (st === STAGE.MODEL && snap?.hollow) lock('transformBlock', 'El modelo está vaciado: pulsa "Quitar vaciado" para mover, rotar o escalar (la pared cambiaría de grosor).');
   lock('secCut',
     st === STAGE.EMPTY ? 'Carga un modelo primero.' :
-    st === STAGE.DONE ? 'Ya hay conectores. Pulsa "Quitar conectores" (paso 4) para seguir cortando.' : '');
+    st === STAGE.DONE ? 'Ya hay conectores. Pulsa "Deshacer paso 4" para seguir cortando.' : '');
   lock('secConn',
     st === STAGE.EMPTY ? 'Carga un modelo primero.' :
-    st === STAGE.MODEL ? 'Primero corta el modelo (paso 3): los conectores van en las caras de corte.' : '');
+    '');
   lock('secExport',
     st < STAGE.DONE ? 'Completa el paso 4 (puedes elegir "Sin conectores"): ahí se numeran las piezas y se calcula el montaje.' : '');
 
@@ -125,8 +137,8 @@ function updateSteps() {
   //   EMPTY: nada hecho, disponible 1        MODEL: 1 hecho, disponibles 2 y 3
   //   CUT:   1-3 hechos, disponibles 3 y 4   DONE:  1-4 hechos, disponibles 4 y 5
   const doneUpTo = [0, 1, 3, 4][st];
-  const available = [[1], [2, 3], [3, 4], [4, 5]][st];
-  const curStep = available[available.length - 1];
+  const available = [[1], [2, 3, 4], [3, 4], [4, 5]][st];
+  const curStep = available[st === STAGE.MODEL ? 1 : available.length - 1];
   document.querySelectorAll('#stepper li').forEach((li, i) => {
     const n = i + 1;
     li.classList.toggle('done', n <= doneUpTo && !available.includes(n));
@@ -135,12 +147,12 @@ function updateSteps() {
   });
   $('nextHint').textContent = [
     'Siguiente: carga un STL, OBJ o 3MF.',
-    'Siguiente: ajusta impresora y tamaño/orientación (opcional) y luego corta.',
+    'Siguiente: ajusta impresora y tamaño/orientación (opcional) y luego corta. Si ya cabe, puedes ir al paso 4 (vaciar).',
     'Siguiente: sigue cortando o genera los conectores.',
     'Listo para exportar. Puedes regenerar los conectores con otras opciones.',
   ][st];
   document.querySelectorAll('section[data-step]').forEach((sec) => sec.classList.toggle('current-step', +sec.dataset.step === curStep));
-  $('doFinal').textContent = st === STAGE.DONE ? 'Regenerar conectores' : 'Generar conectores';
+  $('doFinal').textContent = st === STAGE.DONE ? 'Regenerar' : 'Generar';
 
   // El gizmo del modelo no tiene sentido fuera del paso Preparar
   if (st !== STAGE.MODEL && $('tMouse').checked) { $('tMouse').checked = false; $('tMouseModes').hidden = true; viewer.enableModelGizmo(false); }
@@ -151,14 +163,14 @@ function updateSteps() {
 function allowed(action) {
   const st = stage();
   const rules = {
-    transform: st === STAGE.MODEL,
+    transform: st === STAGE.MODEL && !snap?.hollow,
     cut: st === STAGE.MODEL || st === STAGE.CUT,
-    connectors: st === STAGE.CUT || st === STAGE.DONE,
+    connectors: st !== STAGE.EMPTY,
     export: st === STAGE.DONE,
   };
   if (!rules[action]) {
-    const msg = { transform: 'Solo se puede mover/rotar/escalar antes de cortar.', cut: 'Hay conectores puestos: pulsa "Quitar conectores" (paso 4) para seguir cortando.',
-      connectors: 'Primero corta el modelo.', export: 'Genera los conectores (paso 4) antes de exportar.' }[action];
+    const msg = { transform: snap?.hollow ? 'El modelo está vaciado: pulsa "Quitar vaciado" para mover, rotar o escalar.' : 'Solo se puede mover/rotar/escalar antes de cortar.', cut: 'El paso 4 está hecho: pulsa "Deshacer paso 4" para seguir cortando.',
+      connectors: 'Carga un modelo primero.', export: 'Genera los conectores (paso 4) antes de exportar.' }[action];
     setStatus(msg, false, true);
     if (action === 'transform') viewer.resetModelGizmo();
   }
@@ -168,7 +180,7 @@ function allowed(action) {
 function refreshButtons() {
   const st = updateSteps();
   const has = !!snap;
-  ['doManual', 'doGrid', 'doRadial', 'doModular', 'doFinal', 'exZip', 'ex3mf', 'reset', 'frame', 'sApply', 'sFit', 'mvApply', 'mvBed', 'rotApply'].forEach((id) => ($(id).disabled = !has || busy));
+  ['doManual', 'doGrid', 'doRadial', 'doModular', 'doFinal', 'exZip', 'ex3mf', 'reset', 'frame', 'sApply', 'sFit', 'mvApply', 'mvBed', 'rotApply', 'hPreview', 'hApply', 'hRemove'].forEach((id) => ($(id).disabled = !has || busy));
   $('undo').disabled = !snap?.canUndo || busy;
   $('exSel').disabled = !selection.size || busy || st !== STAGE.DONE;
   $('undoFinal').hidden = st !== STAGE.DONE;
@@ -358,6 +370,82 @@ viewer.onModelTransform = (matrix) => {
   transform(matrix, rotating ? 'Rotando' : 'Moviendo', { dropToBed: rotating && $('tBed').checked });
 };
 
+// ---------- 2b. Vaciado (se decide en el paso 2, se aplica en el paso 4) ----------
+const PLA_DENSITY = 1.24; // g/cm³, para estimar el peso
+let previewTimer = null;
+
+function schedulePreview(delay = 500) {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    if (!$('hEnabled').checked || !snap || stage() === STAGE.DONE || stage() === STAGE.EMPTY) return;
+    if (busy) return schedulePreview(400); // reintenta cuando termine la operación en curso
+    await runPreview();
+  }, delay);
+}
+
+async function runPreview() {
+  const wall = Math.max(1.2, num('hWall'));
+  const res = await run('previewHollow', { wall }, 'Calculando vista previa del vaciado').catch(() => null);
+  if (!res) return;
+  const r = res.result;
+  lastPreview = r;
+  showCavity();
+  const solid = r.solidVolume / 1000, cav = r.cavityVolume / 1000, hollow = solid - cav;
+  const pct = solid ? (100 * cav) / solid : 0;
+  $('hollowEstimate').innerHTML = r.cavityVolume
+    ? `<span class="big">−${pct.toFixed(0)}% de material</span><br>
+       Macizo: <b>${solid.toFixed(0)} cm³</b> (≈ ${(solid * PLA_DENSITY).toFixed(0)} g PLA)<br>
+       Hueco: <b>${hollow.toFixed(0)} cm³</b> (≈ ${(hollow * PLA_DENSITY).toFixed(0)} g PLA)<br>
+       Pared ${wall} mm ±${(r.cell / 2).toFixed(1)} · ${r.pieces > 1 ? `${r.pieces} piezas` : 'modelo entero'}` +
+      (r.thin ? `<br>${r.thin} pieza(s) demasiado delgadas: quedarían macizas.` : '') +
+      '<br><i>Estimado sin conectores (se añaden en el paso 4).</i>'
+    : r.minWall ? `Para este tamaño de modelo, la pared mínima que se puede calcular con precisión es de <b>${r.minWall} mm</b>.`
+    : `El modelo es demasiado delgado para vaciarlo con pared de ${wall} mm.`;
+  setStatus(`Vista previa del vaciado lista: −${pct.toFixed(0)}% de material. Usa "Sección" para ver el interior.`);
+}
+
+/** Muestra el hueco: el real si el modelo está vaciado, si no la última vista previa. */
+let lastPreview = null;
+function showCavity() {
+  const want = $('showCavities').checked && +$('explode').value === 0;
+  if (snap?.hollow) viewer.setCavityPreview(want ? snap.cavity : null);
+  else viewer.setCavityPreview(want && $('hEnabled').checked && stage() === STAGE.MODEL ? lastPreview : null);
+}
+
+/** Paso 2 (aplicar / quitar) y resumen del paso 4 según el estado del vaciado. */
+function updateHollowUI() {
+  const h = snap?.hollow;
+  $('hollowNotApplied').hidden = !!h;
+  $('hollowApplied').hidden = !h;
+  if (h) {
+    const pct = (100 * h.removedVolume) / h.solidVolume;
+    const left = (h.solidVolume - h.removedVolume) / 1000;
+    $('hollowAppliedInfo').innerHTML = `<span class="big">✔ Modelo vaciado: −${pct.toFixed(0)}% de material</span><br>
+      Pared ${h.wall} mm ±${(h.cell / 2).toFixed(1)} · quedan <b>${left.toFixed(0)} cm³</b> (≈ ${(left * PLA_DENSITY).toFixed(0)} g PLA)` +
+      (h.drains ? ` · ${h.drains} agujero(s) de escape` : '') + '<br><i>Ahora corta la cáscara en el paso 3.</i>';
+  }
+  $('hollowSummary').innerHTML = h
+    ? `Modelo vaciado (pared ${h.wall} mm): las piezas quedan huecas. Cada conector va en la pared con un pequeño refuerzo macizo alrededor.`
+    : 'Modelo macizo. <a href="#" id="goHollow">Vaciar en el paso 2</a> (antes de cortar).';
+  const go = $('goHollow');
+  if (go) go.onclick = (e) => { e.preventDefault(); $('hollowBlock').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+}
+
+$('hEnabled').onchange = () => {
+  $('hOpts').hidden = !$('hEnabled').checked;
+  if ($('hEnabled').checked) schedulePreview(0);
+  else { clearTimeout(previewTimer); lastPreview = null; showCavity(); $('hollowEstimate').innerHTML = ''; }
+};
+$('hWall').addEventListener('change', () => schedulePreview());
+$('hPreview').onclick = () => runPreview();
+$('hApply').onclick = async () => {
+  if (stage() !== STAGE.MODEL) return setStatus('El vaciado se aplica antes de cortar.', false, true);
+  const res = await run('hollow', { wall: Math.max(1.2, num('hWall')), drainHoles: num('hDrains') || 0, drainDiameter: num('hDrainD') }, 'Vaciando el modelo').catch(() => null);
+  if (res) setStatus(`Modelo vaciado (−${((100 * res.result.removedVolume) / snap.hollow.solidVolume).toFixed(0)}% de material). Ahora córtalo en el paso 3.`);
+};
+$('hRemove').onclick = () => run('unhollow', {}, 'Quitando el vaciado');
+$('showCavities').onchange = showCavity;
+
 // ---------- 2. Impresora ----------
 function printer() { return [num('bedX'), num('bedY'), num('bedZ')]; }
 async function syncPrinter() {
@@ -449,15 +537,17 @@ $('doModular').onclick = async () => {
 function connectorOpts() {
   const c = $('cCount').value;
   return { type: $('cType').value, shape: $('cShape').value, radius: num('cR'), depth: num('cD'), tolerance: num('cTol'),
-    wall: num('cWall'), count: c === 'auto' ? 'auto' : parseInt(c, 10), labels: $('cLabels').checked };
+    wall: num('cWall'), count: c === 'auto' ? 'auto' : parseInt(c, 10), labels: $('cLabels').checked,
+  };
 }
 $('doFinal').onclick = async () => {
   if (!allowed('connectors')) return;
   const res = await run('finalize', connectorOpts(), 'Generando conectores').catch(() => null);
   if (!res) return;
   reportConnectors(res.result);
-  // Separar un poco las piezas para que se vean los conectores
-  if (+$('explode').value < 25) { $('explode').value = 30; viewer.setExplode(0.3); }
+  // Separar un poco las piezas para que se vean los conectores (si no hay hueco que mostrar,
+  // que se ve con las piezas en su sitio)
+  if (!snap.hollow && +$('explode').value < 25) { $('explode').value = 30; viewer.setExplode(0.3); }
 };
 $('showMarkers').onchange = () => viewer.showMarkers($('showMarkers').checked);
 
@@ -478,12 +568,21 @@ function reportConnectors(st) {
   const d = snap ? Math.max(...boxSize(snap.modelBox)) : 0;
   if (d && d < o.radius * 12) tips.push(`el modelo mide solo ${d.toFixed(1)} mm: ¿las unidades son correctas? (escálalo en el paso 2)`);
   if (o.type === 'none') lines.push('Tipo "Sin conectores": solo se numeraron las piezas.');
+  if (snap && snap.planes === 0 && o.type !== 'none') lines.push('El modelo no está cortado: no hay caras donde poner conectores.');
+  const hs = st.hollow;
+  if (hs) {
+    lines.push(`<b>Modelo vaciado:</b> piezas huecas con pared de ${hs.wall} mm.` +
+      (st.bosses ? ` ${st.bosses} refuerzos alrededor de los conectores (+${(st.bossVolume / 1000).toFixed(1)} cm³).` : ''));
+    if (st.faceTooSmall) tips.push('en piezas huecas el conector necesita espacio junto a la pared: baja el radio o la pared mínima');
+  }
   if (tips.length) lines.push('Prueba: ' + tips.join(', ') + '.');
   $('connReport').innerHTML = lines.join('\n');
-  const bad = o.type !== 'none' && st.connectors === 0;
-  setStatus(bad ? 'No se pudo colocar ningún conector. Mira el detalle en el paso 4.' : `Listo: ${st.connectors} conectores. Están resaltados en dorado (pin) y rojo (agujero).`, false, bad);
+  const bad = o.type !== 'none' && st.connectors === 0 && snap?.planes > 0;
+  setStatus(bad ? 'No se pudo colocar ningún conector. Mira el detalle en el paso 4.'
+    : st.connectors ? `Listo: ${st.connectors} conectores (dorado = pin, rojo = agujero)${hs ? '; hueco interior en naranja' : ''}.`
+    : `Listo${hs ? ': hueco interior en naranja' : ''}.`, false, bad);
 }
-$('undoFinal').onclick = () => run('unfinalize', {}, 'Quitando conectores');
+$('undoFinal').onclick = () => run('unfinalize', {}, 'Deshaciendo el paso 4');
 
 // ---------- Barra superior ----------
 $('undo').onclick = () => run('undo', {}, 'Deshacer');
@@ -493,7 +592,8 @@ $('frame').onclick = () => viewer.frame();
 const setPanel = (open) => { $('panelBody').hidden = !open; $('panelToggle').textContent = open ? '▾' : '▸'; };
 $('panelToggle').onclick = () => setPanel($('panelBody').hidden);
 setPanel(window.innerWidth > 900);
-$('explode').oninput = (e) => viewer.setExplode(e.target.value / 100);
+$('explode').oninput = (e) => { viewer.setExplode(e.target.value / 100); showCavity(); };
+$('section').oninput = (e) => viewer.setSection(e.target.value / 100);
 
 // ---------- 5. Exportar ----------
 function exportList(onlySel = false) {
@@ -521,3 +621,4 @@ viewer.onPlaneChange = () => {};
 if (import.meta.env.DEV) window.viewer = viewer; // para depurar desde la consola
 refreshButtons();
 updatePreview();
+updateHollowUI();

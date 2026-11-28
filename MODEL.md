@@ -43,7 +43,7 @@ flowchart LR
 ## 3. Entidades
 
 ### Pieza (`Manifold`)
-Un sólido cerrado y orientado (2-manifold). Se crea con `buildManifold()` al cargar el modelo y con cada corte. Después de cortar, `decomposeAll()` separa los trozos desconectados y descarta astillas de volumen menor que `minVolume` (1e-6 del volumen del modelo).
+Un sólido cerrado y orientado (2-manifold). Se crea con `buildManifold()` al cargar el modelo y con cada corte. Después de cortar, `decomposeAll()` separa los trozos desconectados y descarta astillas de volumen menor que `minVolume` (1e-6 del volumen del modelo). Una pieza puede contener un hueco cerrado (modelo vaciado): `decompose()` lo devuelve como componente con volumen negativo, y `decomposeAll()` lo vuelve a restar de la pieza que lo contiene.
 
 ### Informe de reparación (`buildManifold → report`)
 ```js
@@ -69,7 +69,8 @@ Se obtiene rebanando cada pieza a `z = ±ε` (ε = 0,01 mm) en el sistema local 
 ### Opciones de conector (`DEFAULT_CONNECTOR_OPTS`)
 ```js
 { type: 'pin' | 'dowel' | 'none', shape: 'round' | 'square', radius: 2.5, depth: 8,
-  tolerance: 0.2, wall: 1.5, count: 'auto' | n, labels: true, labelDepth: 0.6 }
+  tolerance: 0.2, wall: 1.5, count: 'auto' | n, labels: true, labelDepth: 0.6,
+  shell: { solid } | null }   // modelo vaciado: modelo macizo original (refuerzos de conectores)
 ```
 
 ### Resultado final (`finalize → state.final`)
@@ -81,11 +82,19 @@ Se obtiene rebanando cada pieza a `z = ±ε` (ε = 0,01 mm) en el sistema local 
   numbers: number[],           // número grabado por pieza (de abajo a arriba, luego en X)
   labels: [{ piece, number, height }],
   assembly: [{ step, text, piece, to }],
-  stats: { contacts, connectors, faceTooSmall, tooThin },
+  stats: { contacts, connectors, faceTooSmall, tooThin, bosses, bossVolume, shell },
   markers: [{ piece, kind: 'pin' | 'hole', center, dir, radius, length, shape }],
 }
 ```
 `markers` describe la geometría de cada pin y agujero para resaltarlos en el visor ("rayos X"). No forman parte de la malla exportada.
+
+### Vaciado (`state.hollow`)
+```js
+{ solid /* modelo antes de vaciar */, cavity /* Manifold del hueco */, wall, removedVolume, solidVolume, cell, drains, view /* malla del hueco */ }
+```
+El modelo entero se vacía en el paso 2 (`hollowModel`): `state.original` pasa a ser la cáscara. Después se corta la cáscara. En el paso 4, `finalize` recibe `shell: { solid }` y pone cada conector en la pared con un refuerzo (`shellPoints`, `bossSolid`, `bossFits`); los números van en una pequeña placa igual. Las piezas siguen huecas.
+
+> Un modelo vaciado y cerrado tiene dos superficies: la exterior y la del hueco. Nunca uses `decompose()` directamente con él, porque separaría el hueco y la pieza quedaría maciza; usa `decomposeAll()`, que lo reincorpora. Un test lo comprueba.
 
 ## 4. Estado del worker
 
@@ -94,7 +103,8 @@ state = {
   original,   // Manifold: modelo completo (ya transformado). Se usa para Reiniciar, la caja y minVolume
   pieces,     // Manifold[]: piezas actuales, antes de los conectores
   planes,     // Plane[]: planos de todos los cortes hechos
-  history,    // [{ pieces, planes, original }] pila de Deshacer (máx. 20)
+  history,    // [{ pieces, planes, original, hollow }] pila de Deshacer (máx. 20)
+  hollow,     // null o datos del vaciado (ver arriba)
   final,      // resultado de finalize() o null
   printer,    // [x, y, z] mm
   margin,     // mm
@@ -104,7 +114,8 @@ state = {
 **Invariantes:**
 - `final` siempre se calcula a partir de `pieces` y `planes`. Cualquier cambio en ellos lo borra (`clearFinal()`).
 - Cada entrada de `history` es una copia propia de las piezas. El `original` de una entrada solo se libera cuando ninguna otra entrada ni el estado actual lo usan.
-- Un corte que no aumenta el número de piezas se revierte (`ensureCutHappened`) y lanza un error explicativo.
+- Un corte que no aumenta el número de piezas se revierte (`ensureCutHappened`) y lanza un error explicativo, con diagnóstico (piezas antes/después, medidas, triángulos y estado de la malla).
+- Repetir planos ya cortados (`alreadyCut`) se rechaza antes de cortar, con un mensaje que explica cómo cambiar los cortes.
 
 ## 5. Etapas (máquina de estados)
 
@@ -117,15 +128,18 @@ stateDiagram-v2
   CUT --> CUT: más cortes
   CUT --> MODEL: undo (hasta 0 planos) / reset
   CUT --> DONE: finalize
+  MODEL --> MODEL: hollow / unhollow
+  MODEL --> DONE: finalize (sin cortes: solo números)
   DONE --> DONE: finalize (regenerar)
   DONE --> CUT: unfinalize
+  DONE --> MODEL: unfinalize (si no había cortes)
   MODEL --> MODEL: load (otro modelo)
 ```
 
 | Etapa | Condición | Permitido |
 |---|---|---|
 | `EMPTY` | sin modelo | `load` |
-| `MODEL` | modelo, `planes.length == 0` | `transform`, cortes |
+| `MODEL` | modelo, `planes.length == 0` | `transform` (si no está vaciado), `hollow` / `unhollow`, cortes, `finalize` |
 | `CUT` | `planes.length > 0`, sin `final` | cortes, `finalize` |
 | `DONE` | `final != null` | `finalize` (regenerar), `unfinalize`, exportar |
 
@@ -142,12 +156,15 @@ Mensaje de la interfaz al worker: `{ id, cmd, args }`. Respuestas:
 |---|---|---|---|
 | `load` | `{ positions?, indices?, scale, maxTris }` (sin `positions` = modelo de ejemplo) | `{ report, triangles, volume }` | cualquiera |
 | `setPrinter` | `{ printer, margin }` | — | cualquiera |
-| `transform` | `{ matrix?, dropToBed, center }` | `{ dims }` | `MODEL` |
+| `transform` | `{ matrix?, dropToBed, center }` | `{ dims }` | `MODEL`, sin vaciar |
+| `hollow` | `{ wall, drainHoles, drainDiameter }` | `{ removedVolume, cell, drains }`. Error si la pared es demasiado fina para el tamaño (sugiere la mínima) | `MODEL`, sin vaciar |
+| `unhollow` | — | — | `MODEL` |
 | `manual` | `{ center, n, u, width, height, infinite, only? }` | — | `MODEL` / `CUT` |
 | `grid` | `{ counts:[nx,ny,nz], offsets:[ox,oy,oz] }` | — | `MODEL` / `CUT` |
 | `radial` | `{ axis, sectors, angleOffset, rings, centerOffset? }` | — | `MODEL` / `CUT` |
 | `modular` | `{ beamWidth, maxCuts, diagonals, connectorRadius, weights }` | — | `MODEL` / `CUT` |
-| `finalize` | opciones de conector | `stats` | `CUT` / `DONE` |
+| `finalize` | opciones de conector (el worker añade `shell` si el modelo está vaciado) | `stats` | `MODEL` / `CUT` / `DONE` |
+| `previewHollow` | `{ wall, maxCells? }` | `{ solidVolume, cavityVolume, cell, thin, minWall, pieces, positions, indices }`: cavidad de todas las piezas actuales, sin conectores; no cambia el estado | `MODEL` |
 | `unfinalize` | — | — | `DONE` |
 | `undo`, `reset` | — | — | con modelo |
 
@@ -160,6 +177,8 @@ Mensaje de la interfaz al worker: `{ id, cmd, args }`. Respuestas:
   planes: number,          // cantidad de planos (para decidir la etapa)
   canUndo, finalized,
   assembly, contacts, stats, markers,
+  cavity,                  // malla del hueco para dibujarla (copia), o null
+  hollow,                  // { wall, removedVolume, solidVolume, cell, drains } o null
 }
 ```
 Con conectores generados, `pieces` va ordenado por `number`. Las clavijas sueltas van al final y `markers[i].piece` ya apunta a ese orden.
@@ -170,5 +189,6 @@ Con conectores generados, `pieces` va ordenado por `number`. Las clavijas suelta
 2. **Transformar:** la interfaz construye la matriz (`mat4Scale`, `mat4Rotate` o `mat4Translate`, con `aroundPivot` en el centro del modelo) y el worker la aplica a `original` y a `pieces`. Con `dropToBed`, después vuelve a apoyar el modelo en `z = 0`.
 3. **Cortar:** se llama a la función del motor y se agregan sus planos a `state.planes`.
 4. **Modular:** `searchPartition` trabaja sobre una malla proxy simplificada (unos 6 000 triángulos) con búsqueda en haz; después `applyPartition` aplica esos cortes a la malla completa.
-5. **Conectores:** `finalize` busca los contactos, elige puntos con `pickPoints` (punto más alejado del borde o k-means), mide el material a cada lado con `rayCast`, suma los pines, resta los agujeros y los números, y calcula el orden de montaje.
-6. **Exportar:** se hace en el hilo principal a partir de los buffers de `snap` (`toZipSTL` / `to3MF`).
+5. **Vaciar (paso 2):** `hollowModel` calcula la cavidad (`innerCavity`: vóxeles → transformada de distancia → `levelSet`, sin burbujas sueltas diminutas), la resta del modelo y añade los agujeros de escape. Si la celda posible es mayor que pared/1,5, no vacía (`tooCoarse`) y devuelve `minWall`.
+6. **Conectores (paso 4):** `finalize` busca los contactos, elige puntos con `pickPoints` (punto más alejado del borde o k-means), mide el material a cada lado con `rayCast` y suma los pines y resta agujeros y números. Con un modelo vaciado, antes de eso añade un refuerzo macizo alrededor de cada conector. También calcula el orden de montaje.
+7. **Exportar:** se hace en el hilo principal a partir de los buffers de `snap` (`toZipSTL` / `to3MF`).

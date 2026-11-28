@@ -5,8 +5,10 @@ import Module from 'manifold-3d';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import { setWasm, free } from './engine/context.js';
 import { buildManifold, toBuffers, simplifyTo } from './engine/repair.js';
-import { manualCut, gridCut, radialCut, maxRadiusAround } from './engine/cuts.js';
+import { manualCut, gridCut, gridPlanes, radialCut, maxRadiusAround } from './engine/cuts.js';
+import { uniquePlanes } from './engine/planes.js';
 import { finalize } from './engine/connectors.js';
+import { innerCavity, hollowModel, DEFAULT_HOLLOW_OPTS } from './engine/hollow.js';
 import { searchPartition, applyPartition, fitsPrinter } from './engine/modular.js';
 import { boxCenter, boxSize, transformPlane, mat4Translate } from './engine/geom.js';
 
@@ -17,6 +19,7 @@ const state = {
   planes: [],       // planos de corte usados (para conectores)
   history: [],      // pila para deshacer: { pieces, planes }
   final: null,      // resultado con conectores { pieces, extras, numbers, assembly, contacts }
+  hollow: null,     // modelo vaciado: { solid (antes de vaciar), cavity, wall, removedVolume, cell, drains, view }
   printer: [220, 220, 250],
   margin: 2,
 };
@@ -33,15 +36,29 @@ function requireStage(action) {
   if (!state.original) throw new Error('Carga un modelo primero.');
   if (action === 'transform' && state.planes.length) throw new Error('Solo se puede mover/rotar/escalar antes de cortar (usa Deshacer o Reiniciar).');
   if (action === 'cut' && state.final) throw new Error('Quita los conectores antes de seguir cortando.');
-  if (action === 'connectors' && !state.planes.length) throw new Error('Primero corta el modelo: los conectores van en las caras de corte.');
+  // 'connectors' (paso 4: conectores + vaciado) solo necesita modelo: sin cortes no habrá conectores,
+  // pero se puede vaciar y exportar una pieza única.
 }
 
 /** Si un corte no separó nada, se revierte (no debe contar como paso hecho). */
 function ensureCutHappened(prevCount, msg) {
   if (state.pieces.length > prevCount) return;
+  // Datos de diagnóstico para entender casos raros con modelos reales
+  const after = state.pieces.length;
+  const st = state.pieces.map((m) => m.status()).filter((x) => x !== 'NoError');
+  const orig = state.history.at(-1)?.original ?? state.original;
+  const d = boxSize(orig.boundingBox()).map((v) => v.toFixed(1)).join(' × ');
+  const diag = `[diagnóstico: piezas ${prevCount} → ${after}; modelo ${d} mm, ${orig.numTri()} triángulos, estado ${orig.status()}` +
+    `${state.hollow ? ', vaciado' : ''}${st.length ? `; errores en piezas: ${[...new Set(st)].join(', ')}` : ''}]`;
   handlers.undo();
-  throw new Error(msg);
+  throw new Error(`${msg} ${diag}`);
 }
+
+/** ¿Están ya hechos todos estos planos? (p. ej. repetir la misma cuadrícula tras "Deshacer paso 4") */
+function alreadyCut(planes) {
+  return planes.length > 0 && uniquePlanes([...state.planes, ...planes]).length === uniquePlanes(state.planes).length;
+}
+const ALREADY_CUT = 'Esos cortes ya están hechos: el modelo ya tiene esas piezas. Para cortarlo de otra forma, pulsa Deshacer (o Reiniciar) y vuelve a cortar.';
 
 const progress = (id, text) => postMessage({ id, type: 'progress', text });
 
@@ -50,12 +67,15 @@ function minVolume() {
 }
 
 function pushHistory() {
-  state.history.push({ pieces: state.pieces.map((m) => m.simplify(0)), planes: state.planes.slice(), original: state.original });
+  state.history.push({ pieces: state.pieces.map((m) => m.simplify(0)), planes: state.planes.slice(), original: state.original, hollow: state.hollow });
   if (state.history.length > 20) {
     const old = state.history.shift();
     free(old.pieces);
     // El modelo original de ese paso solo se libera si ya nadie lo usa
-    if (old.original !== state.original && !state.history.some((h) => h.original === old.original)) free(old.original);
+    // El modelo de ese paso solo se libera si ya nadie lo usa (ni el historial ni el vaciado actual)
+    const used = (m) => m === state.original || m === state.hollow?.solid ||
+      state.history.some((h) => h.original === m || h.hollow?.solid === m);
+    if (!used(old.original)) free(old.original);
   }
   clearFinal();
 }
@@ -72,6 +92,11 @@ function clearFinal() {
   if (state.final) { free(state.final.pieces, state.final.extras.map((e) => e.manifold)); state.final = null; }
 }
 
+/** Malla de la cavidad para mostrarla (se guarda una vez y se envían copias). */
+function cavityBuffers(m) {
+  return m ? toBuffers(m) : null;
+}
+
 function describe(m, extra = {}) {
   const b = m.boundingBox();
   const f = fitsPrinter(m, state.printer, state.margin);
@@ -81,6 +106,7 @@ function describe(m, extra = {}) {
 function snapshot(transfer) {
   const list = [];
   let markers = [];
+  let cavity = null;
   if (state.final) {
     state.final.pieces.forEach((m, i) => list.push(describe(m, { kind: 'piece', number: state.final.numbers[i], src: i })));
     list.sort((a, b) => a.number - b.number); // lista en el mismo orden que los números grabados
@@ -101,6 +127,11 @@ function snapshot(transfer) {
     finalized: !!state.final,
     assembly: state.final?.assembly ?? [],
     markers,
+    // Hueco del modelo vaciado para dibujarlo. Se envían copias:
+    // los buffers transferidos quedan inutilizables aquí y el snap se pide muchas veces.
+    cavity: (cavity = state.hollow ? state.hollow.view : null) &&
+      { positions: cavity.positions.slice(), indices: cavity.indices.slice() },
+    hollow: state.hollow && { wall: state.hollow.wall, removedVolume: state.hollow.removedVolume, solidVolume: state.hollow.solidVolume, cell: state.hollow.cell, drains: state.hollow.drains },
     stats: state.final?.stats ?? null,
     contacts: state.final?.contacts ?? [],
   };
@@ -145,6 +176,7 @@ const handlers = {
     clearHistory();
     clearFinal();
     free(state.pieces, state.original);
+    state.hollow = null;
     state.original = placed;
     state.pieces = [placed.simplify(0)];
     state.planes = [];
@@ -157,6 +189,7 @@ const handlers = {
    */
   transform({ matrix, dropToBed = false, center = false }) {
     requireStage('transform');
+    if (state.hollow) throw new Error('El modelo está vaciado: quita el vaciado para mover, rotar o escalar (la pared cambiaría de grosor).');
     pushHistory();
     let M = matrix;
     const apply = (mat) => {
@@ -186,6 +219,10 @@ const handlers = {
 
   manual(opts) {
     requireStage('cut');
+    if (opts.infinite !== false) {
+      const n = opts.n, len = Math.hypot(...n) || 1, nn = n.map((x) => x / len);
+      if (alreadyCut([{ normal: nn, offset: nn[0] * opts.center[0] + nn[1] * opts.center[1] + nn[2] * opts.center[2] }])) throw new Error(ALREADY_CUT);
+    }
     const before = state.pieces.length;
     pushHistory();
     const r = manualCut(state.pieces, { ...opts, minVolume: minVolume() });
@@ -196,13 +233,16 @@ const handlers = {
 
   grid({ counts, offsets }) {
     requireStage('cut');
+    const box = state.original.boundingBox();
+    const planned = gridPlanes(box, counts, offsets);
+    if (!planned.length) throw new Error('Con 1 división en cada eje no hay ningún corte: pon 2 o más en algún eje.');
+    if (alreadyCut(planned)) throw new Error(ALREADY_CUT);
     const before = state.pieces.length;
     pushHistory();
-    const box = state.original.boundingBox();
     const r = gridCut(state.pieces, box, counts, offsets, { minVolume: minVolume() });
     state.pieces = r.pieces;
     state.planes.push(...r.planes);
-    ensureCutHappened(before, 'La cuadrícula no corta nada: aumenta las divisiones.');
+    ensureCutHappened(before, 'La cuadrícula no corta ninguna pieza: revisa las divisiones y el desplazamiento de los planos.');
   },
 
   radial({ axis, sectors, angleOffset, rings, centerOffset = [0, 0, 0] }) {
@@ -241,8 +281,78 @@ const handlers = {
   finalize(opts, id) {
     requireStage('connectors');
     clearFinal();
-    state.final = finalize(state.pieces, state.planes, opts, (t) => progress(id, t));
-    return state.final.stats;
+    // Modelo vaciado: los conectores van en la pared con refuerzos, recortados al modelo macizo
+    const shell = state.hollow ? { solid: state.hollow.solid } : null;
+    state.final = finalize(state.pieces, state.planes, { ...opts, shell }, (t) => progress(id, t));
+    return { ...state.final.stats, hollow: state.hollow && { wall: state.hollow.wall } };
+  },
+
+  /**
+   * Vacía el modelo ENTERO (paso 2). Después se corta la cáscara; en el paso 4 los conectores van en
+   * la pared con refuerzos locales (las piezas siguen huecas). Solo antes de cortar, y bloquea
+   * mover/rotar/escalar (cambiaría el grosor de la pared).
+   */
+  hollow({ wall, drainHoles = 0, drainDiameter = 4 }, id) {
+    requireStage('transform');
+    if (state.hollow) throw new Error('El modelo ya está vaciado. Quita el vaciado para cambiarlo.');
+    progress(id, 'Vaciando el modelo…');
+    const solid = state.original;
+    const r = hollowModel(solid, { wall, drainHoles, drainDiameter });
+    if (!r.shell && r.tooCoarse) throw new Error(`Para un modelo de este tamaño, una pared de ${wall} mm no se puede calcular con precisión (la resolución es de ${r.cell.toFixed(1)} mm). Usa una pared de al menos ${r.minWall} mm, o vacía las piezas por separado.`);
+    if (!r.shell) throw new Error(`El modelo es demasiado delgado para vaciarlo con pared de ${wall} mm.`);
+    pushHistory();
+    state.hollow = { solid, cavity: r.cavity, wall, removedVolume: r.removedVolume, solidVolume: Math.abs(solid.volume()), cell: r.cell, drains: r.drains, view: cavityBuffers(r.cavity) };
+    state.original = r.shell;
+    free(state.pieces);
+    state.pieces = [r.shell.simplify(0)];
+    return { removedVolume: r.removedVolume, cell: r.cell, drains: r.drains };
+  },
+
+  /** Quita el vaciado: vuelve al modelo macizo (solo antes de cortar). */
+  unhollow() {
+    if (!state.hollow) return;
+    if (state.planes.length) throw new Error('Ya hay cortes: usa Deshacer hasta antes del primer corte para quitar el vaciado.');
+    pushHistory();
+    state.original = state.hollow.solid;
+    state.hollow = null;
+    free(state.pieces);
+    state.pieces = [state.original.simplify(0)];
+  },
+
+  /**
+   * Vista previa del vaciado (no cambia la geometría): calcula la cavidad de cada pieza actual con
+   * menos resolución que el vaciado real y devuelve su malla y los volúmenes para estimar el ahorro.
+   * No tiene en cuenta los conectores (se añaden en el paso 4), así que es una estimación.
+   */
+  previewHollow({ wall, maxCells = DEFAULT_HOLLOW_OPTS.maxCells }, id) {
+    if (!state.original) throw new Error('Carga un modelo primero.');
+    if (state.hollow) throw new Error('El modelo ya está vaciado.');
+    const vols = state.pieces.map((m) => Math.abs(m.volume()));
+    const total = vols.reduce((a, b) => a + b, 0);
+    const parts = [];
+    let cavityVolume = 0, cell = 0, thin = 0, minWall = 0;
+    state.pieces.forEach((m, i) => {
+      if (state.pieces.length > 1) progress(id, `Vista previa del vaciado: pieza ${i + 1}/${state.pieces.length}…`);
+      // Reparte el presupuesto de celdas según el tamaño de cada pieza
+      const budget = Math.max(2e5, maxCells * (vols[i] / total));
+      const { cavity, cell: c, tooCoarse, minWall: mw } = innerCavity(m, wall, budget);
+      cell = Math.max(cell, c);
+      if (tooCoarse) minWall = Math.max(minWall, mw);
+      if (!cavity) { thin++; return; }
+      cavityVolume += Math.abs(cavity.volume());
+      parts.push(toBuffers(cavity));
+      free(cavity);
+    });
+    // Unir las mallas de las cavidades en un solo buffer para dibujarlas
+    const nV = parts.reduce((a, p) => a + p.positions.length, 0), nI = parts.reduce((a, p) => a + p.indices.length, 0);
+    const positions = new Float32Array(nV), indices = new Uint32Array(nI);
+    let ov = 0, oi = 0;
+    for (const p of parts) {
+      positions.set(p.positions, ov);
+      for (let k = 0; k < p.indices.length; k++) indices[oi + k] = p.indices[k] + ov / 3;
+      ov += p.positions.length; oi += p.indices.length;
+    }
+    return { solidVolume: total, cavityVolume, cell, thin, minWall, pieces: state.pieces.length, positions, indices };
   },
 
   unfinalize() {
@@ -258,6 +368,7 @@ const handlers = {
     state.original = h.original;
     state.pieces = h.pieces;
     state.planes = h.planes;
+    state.hollow = h.hollow;
   },
 
   reset() {
