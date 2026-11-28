@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cortes 3D — dividir modelos para imprimir</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <aside id="sidebar">
+    <header>
+      <h1>Cortes 3D</h1>
+      <p class="sub">Divide modelos grandes en piezas imprimibles</p>
+      <ol id="stepper">
+        <li data-go="secModel"><span>1</span>Modelo</li>
+        <li data-go="secPrep"><span>2</span>Preparar</li>
+        <li data-go="secCut"><span>3</span>Cortar</li>
+        <li data-go="secConn"><span>4</span>Conectores</li>
+        <li data-go="secExport"><span>5</span>Exportar</li>
+      </ol>
+      <p id="nextHint" class="hint"></p>
+    </header>
+
+    <!-- 1. Modelo -->
+    <section id="secModel" data-step="1">
+      <h2>1 · Modelo</h2>
+      <label id="drop" class="drop">
+        <input type="file" id="file" accept=".stl,.obj,.3mf" hidden />
+        <span>Arrastra un <b>STL / OBJ / 3MF</b> o haz clic</span>
+      </label>
+      <div class="row">
+        <label>Unidades del archivo
+          <select id="units">
+            <option value="1">milímetros</option>
+            <option value="10">centímetros</option>
+            <option value="1000">metros</option>
+            <option value="25.4">pulgadas</option>
+          </select>
+        </label>
+        <label>Máx. triángulos
+          <input type="number" id="maxTris" value="300000" step="10000" min="0" title="0 = no simplificar" />
+        </label>
+      </div>
+      <button id="demo" class="ghost">Usar modelo de ejemplo</button>
+      <div id="modelInfo" class="info"></div>
+    </section>
+
+    <!-- 2. Preparar: impresora + mover/rotar/escalar (antes de cortar) -->
+    <section id="secPrep" data-step="2">
+      <h2>2 · Preparar</h2>
+      <div class="subhead" style="margin-top:0">Impresora</div>
+      <div class="row3">
+        <label>Ancho X<input type="number" id="bedX" value="220" min="10" /></label>
+        <label>Fondo Y<input type="number" id="bedY" value="220" min="10" /></label>
+        <label>Alto Z<input type="number" id="bedZ" value="250" min="10" /></label>
+      </div>
+      <div class="row">
+        <label>Margen (mm)<input type="number" id="bedMargin" value="2" min="0" step="0.5" /></label>
+        <label class="check"><input type="checkbox" id="showBed" /> Ver volumen</label>
+      </div>
+      <div id="transformBlock" class="lockable">
+        <div class="lockmsg"></div>
+        <div class="subhead">Mover · Rotar · Escalar</div>
+      <label class="check"><input type="checkbox" id="tMouse" /> Mover / rotar con el ratón</label>
+      <div class="btns" id="tMouseModes" hidden>
+        <button id="tmMove" class="small active">Mover</button>
+        <button id="tmRot" class="small">Rotar</button>
+        <span class="hint" style="margin:4px 0 0">Suelta para aplicar</span>
+      </div>
+
+      <div class="subhead">Tamaño (mm)</div>
+      <div class="row3">
+        <label>X<input type="number" id="sX" step="any" min="0.1" /></label>
+        <label>Y<input type="number" id="sY" step="any" min="0.1" /></label>
+        <label>Z<input type="number" id="sZ" step="any" min="0.1" /></label>
+      </div>
+      <div class="row">
+        <label>Escala %<input type="number" id="sPct" value="100" step="any" min="0.1" /></label>
+        <label class="check" style="margin-top:22px"><input type="checkbox" id="sLock" checked /> Proporcional</label>
+      </div>
+      <div class="btns">
+        <button id="sApply" class="ghost">Aplicar tamaño</button>
+        <button id="sFit" class="ghost" title="Escala el modelo entero para que quepa en la impresora sin cortarlo">Ajustar a impresora</button>
+      </div>
+
+      <div class="subhead">Mover (mm)</div>
+      <div class="row3">
+        <label>ΔX<input type="number" id="mvX" value="0" step="any" /></label>
+        <label>ΔY<input type="number" id="mvY" value="0" step="any" /></label>
+        <label>ΔZ<input type="number" id="mvZ" value="0" step="any" /></label>
+      </div>
+      <div class="btns">
+        <button id="mvApply" class="ghost">Mover</button>
+        <button id="mvBed" class="ghost">Centrar y apoyar en cama</button>
+      </div>
+
+      <div class="subhead">Rotar</div>
+      <div class="rotgrid">
+        <button class="small" data-rot="x,90">X +90°</button><button class="small" data-rot="y,90">Y +90°</button><button class="small" data-rot="z,90">Z +90°</button>
+        <button class="small" data-rot="x,-90">X −90°</button><button class="small" data-rot="y,-90">Y −90°</button><button class="small" data-rot="z,-90">Z −90°</button>
+      </div>
+      <div class="row3">
+        <label>Eje<select id="rotAxis"><option value="x">X</option><option value="y">Y</option><option value="z" selected>Z</option></select></label>
+        <label>Grados<input type="number" id="rotDeg" value="15" step="any" /></label>
+        <label>&nbsp;<button id="rotApply" style="width:100%;margin-top:3px">Rotar</button></label>
+      </div>
+      <label class="check"><input type="checkbox" id="tBed" checked /> Apoyar en la cama tras rotar/escalar</label>
+      </div>
+    </section>
+
+    <!-- 3. Cortes -->
+    <section id="secCut" data-step="3" class="lockable">
+      <h2>3 · Cortar</h2>
+      <div class="lockmsg"></div>
+      <div class="tabs" id="tabs">
+        <button data-tab="manual" class="active">Manual</button>
+        <button data-tab="grid">Cuadrícula</button>
+        <button data-tab="radial">Radial</button>
+        <button data-tab="modular">Modular</button>
+      </div>
+
+      <div class="tab" data-panel="manual">
+        <p class="hint">Mueve el plano con el gizmo. <kbd>W</kbd> mover · <kbd>E</kbd> rotar. La flecha amarilla es la normal.</p>
+        <div class="btns">
+          <button id="gMove" class="small active">Mover</button>
+          <button id="gRot" class="small">Rotar</button>
+          <button id="pX" class="small">⊥ X</button>
+          <button id="pY" class="small">⊥ Y</button>
+          <button id="pZ" class="small">⊥ Z</button>
+        </div>
+        <label class="check"><input type="checkbox" id="mInfinite" checked /> Plano infinito</label>
+        <div class="row" id="mSize">
+          <label>Ancho<input type="number" id="mW" value="150" min="1" /></label>
+          <label>Alto<input type="number" id="mH" value="150" min="1" /></label>
+        </div>
+        <label class="check"><input type="checkbox" id="mOnly" /> Cortar solo las piezas seleccionadas</label>
+        <button id="doManual" class="primary">Cortar</button>
+      </div>
+
+      <div class="tab" data-panel="grid" hidden>
+        <p class="hint">Divisiones por eje y desplazamiento de los planos.</p>
+        <div class="row3">
+          <label>X<input type="number" id="gx" value="2" min="1" max="20" /></label>
+          <label>Y<input type="number" id="gy" value="2" min="1" max="20" /></label>
+          <label>Z<input type="number" id="gz" value="2" min="1" max="20" /></label>
+        </div>
+        <label>Desplazar X <output id="oxv">0</output><input type="range" id="ox" min="-100" max="100" value="0" /></label>
+        <label>Desplazar Y <output id="oyv">0</output><input type="range" id="oy" min="-100" max="100" value="0" /></label>
+        <label>Desplazar Z <output id="ozv">0</output><input type="range" id="oz" min="-100" max="100" value="0" /></label>
+        <button id="doGrid" class="primary">Cortar en cuadrícula</button>
+      </div>
+
+      <div class="tab" data-panel="radial" hidden>
+        <div class="row">
+          <label>Eje
+            <select id="rAxis"><option value="z">Z</option><option value="x">X</option><option value="y">Y</option></select>
+          </label>
+          <label>Gajos<input type="number" id="rSectors" value="6" min="0" max="64" /></label>
+        </div>
+        <div class="row">
+          <label>Giro (°)<input type="number" id="rAngle" value="0" step="5" /></label>
+          <label>Anillos<input type="number" id="rRings" value="0" min="0" max="10" /></label>
+        </div>
+        <button id="doRadial" class="primary">Cortar radialmente</button>
+      </div>
+
+      <div class="tab" data-panel="modular" hidden>
+        <p class="hint">Busca automáticamente cortes para que cada pieza quepa en tu impresora (algoritmo tipo Chopper: árbol BSP + búsqueda en haz).</p>
+        <div class="row">
+          <label>Ancho del haz<input type="number" id="beam" value="3" min="1" max="10" title="Más = mejor resultado pero más lento" /></label>
+          <label>Máx. cortes<input type="number" id="maxCuts" value="30" min="1" max="200" /></label>
+        </div>
+        <label class="check"><input type="checkbox" id="diag" checked /> Probar cortes diagonales</label>
+        <label>Preferencia <select id="seamW">
+          <option value="0.25">Equilibrado</option>
+          <option value="0.05">Menos piezas</option>
+          <option value="1">Costuras más pequeñas</option>
+        </select></label>
+        <button id="doModular" class="primary">Auto-cortar</button>
+      </div>
+    </section>
+
+    <!-- 4. Conectores -->
+    <section id="secConn" data-step="4" class="lockable">
+      <h2>4 · Conectores y números</h2>
+      <div class="lockmsg"></div>
+      <div class="row">
+        <label>Tipo
+          <select id="cType">
+            <option value="pin">Pin macho-hembra</option>
+            <option value="dowel">Clavija suelta</option>
+            <option value="none">Sin conectores</option>
+          </select>
+        </label>
+        <label>Forma
+          <select id="cShape"><option value="round">Redondo</option><option value="square">Cuadrado</option></select>
+        </label>
+      </div>
+      <div class="row3">
+        <label>Radio<input type="number" id="cR" value="2.5" step="0.5" min="0.5" /></label>
+        <label>Profund.<input type="number" id="cD" value="8" step="1" min="1" /></label>
+        <label>Holgura<input type="number" id="cTol" value="0.2" step="0.05" min="0" /></label>
+      </div>
+      <div class="row">
+        <label>Pared mín.<input type="number" id="cWall" value="1.5" step="0.5" min="0" /></label>
+        <label>Por contacto
+          <select id="cCount"><option value="auto">Auto</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="cLabels" checked /> Grabar número de pieza en la cara de corte</label>
+      <label class="check"><input type="checkbox" id="showMarkers" checked /> Resaltar conectores (rayos X: <span style="color:var(--accent2)">pin</span> / <span style="color:var(--bad)">agujero</span>)</label>
+      <div id="connReport" class="info"></div>
+      <div class="btns">
+        <button id="doFinal" class="primary">Generar conectores</button>
+        <button id="undoFinal" class="ghost" hidden>Quitar conectores</button>
+      </div>
+    </section>
+
+    <!-- 5. Exportar -->
+    <section id="secExport" data-step="5" class="lockable">
+      <h2>5 · Exportar</h2>
+      <div class="lockmsg"></div>
+      <div class="btns">
+        <button id="exZip" class="primary">ZIP de STL</button>
+        <button id="ex3mf" class="ghost">3MF (todas)</button>
+        <button id="exSel" class="ghost">STL seleccionada</button>
+      </div>
+    </section>
+  </aside>
+
+  <main>
+    <div id="viewport"></div>
+    <div id="toolbar">
+      <button id="undo" title="Deshacer (Ctrl+Z)">↶ Deshacer</button>
+      <button id="reset" title="Volver al modelo original">⟲ Reiniciar</button>
+      <button id="frame" title="Encuadrar">⤢ Encuadrar</button>
+      <label class="explode">Explosionar <input type="range" id="explode" min="0" max="100" value="0" /></label>
+    </div>
+    <div id="panel">
+      <div class="panelHead"><button id="panelToggle" class="small" title="Plegar / desplegar">▾</button><b>Piezas</b> <span id="pieceCount"></span></div>
+      <div id="panelBody">
+      <div id="pieces"></div>
+      <div class="panelHead"><b>Orden de montaje</b></div>
+      <ol id="assembly"></ol>
+      </div>
+    </div>
+    <div id="status"><span id="spinner" hidden></span><span id="statusText">Carga un modelo para empezar.</span></div>
+  </main>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

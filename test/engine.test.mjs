@@ -1,0 +1,100 @@
+// Prueba del motor en Node: node test/engine.test.mjs
+import Module from 'manifold-3d';
+import { setWasm, M } from '../src/engine/context.js';
+import { buildManifold, toBuffers } from '../src/engine/repair.js';
+import { manualCut, gridCut, radialCut, maxRadiusAround } from '../src/engine/cuts.js';
+import { finalize } from '../src/engine/connectors.js';
+import { searchPartition, applyPartition, fitsPrinter } from '../src/engine/modular.js';
+import { boxCenter, transformPlane, mat4Mul, mat4Rotate, mat4Scale, aroundPivot } from '../src/engine/geom.js';
+
+const wasm = await Module(); wasm.setup(); setWasm(wasm);
+const { Manifold } = wasm;
+let failures = 0;
+const check = (name, cond, extra = '') => { console.log(`${cond ? 'OK  ' : 'FAIL'} ${name} ${extra}`); if (!cond) failures++; };
+const t0 = () => performance.now();
+
+// Modelo de prueba: "muñeco" de esfera + cilindro + caja, como sopa de triángulos (igual que un STL)
+const body = Manifold.union([
+  Manifold.sphere(60, 96).translate([0, 0, 200]),
+  Manifold.cylinder(160, 45, 30, 96).translate([0, 0, 40]),
+  Manifold.cube([200, 160, 40], true).translate([0, 0, 20]),
+]);
+const { positions, indices } = toBuffers(body);
+const soup = new Float32Array(indices.length * 3);
+indices.forEach((v, i) => soup.set(positions.subarray(3 * v, 3 * v + 3), 3 * i));
+
+let t = t0();
+const { manifold, report } = buildManifold(soup, null);
+check('reconstruir desde sopa de triángulos', Math.abs(manifold.volume() - body.volume()) < 1, `vol=${manifold.volume().toFixed(0)} (${(t0() - t).toFixed(0)} ms)`);
+
+// Agujeros + caras invertidas (como un escaneo malo)
+const broken = [];
+for (let f = 0; f < indices.length / 3; f++) {
+  if (f % 997 === 0) continue; // quitar triángulos => agujeros
+  const tri = [indices[3 * f], indices[3 * f + 1], indices[3 * f + 2]];
+  if (f % 13 === 0) tri.reverse(); // invertir orientación
+  broken.push(...tri);
+}
+const rep = buildManifold(positions, Uint32Array.from(broken));
+check('reparar agujeros y orientación', rep.manifold.status() === 'NoError' && Math.abs(rep.manifold.volume() - body.volume()) / body.volume() < 0.01,
+  JSON.stringify({ holes: rep.report.holesFilled, flipped: rep.report.flippedFaces }));
+
+// Corte manual infinito
+let r = manualCut([manifold.simplify(0)], { center: [0, 0, 120], n: [0, 0.3, 1], u: [1, 0, 0], infinite: true });
+check('corte manual infinito', r.pieces.length === 2, `piezas=${r.pieces.length}`);
+
+// Corte manual finito: solo la cabeza (rectángulo 150x150 a z=150)
+r = manualCut([manifold.simplify(0)], { center: [0, 0, 150], n: [0, 0, 1], u: [1, 0, 0], width: 150, height: 150, infinite: false });
+check('corte manual finito', r.pieces.length === 2, `piezas=${r.pieces.length}`);
+let fin = finalize(r.pieces, r.planes, { type: 'pin' });
+check('conectores en corte finito', fin.contacts.length === 1 && fin.contacts[0].connectors >= 1, JSON.stringify(fin.contacts));
+
+// Cuadrícula 2x2x2
+t = t0();
+const box = manifold.boundingBox();
+r = gridCut([manifold.simplify(0)], box, [2, 2, 2], [0, 0, 0]);
+check('corte en cuadrícula 2x2x2', r.pieces.length >= 8, `piezas=${r.pieces.length} (${(t0() - t).toFixed(0)} ms)`);
+t = t0();
+fin = finalize(r.pieces, r.planes, { type: 'pin', labels: true });
+const volBefore = r.pieces.reduce((s, m) => s + m.volume(), 0);
+const volAfter = fin.pieces.reduce((s, m) => s + m.volume(), 0);
+check('conectores + números en cuadrícula', fin.contacts.length >= 8 && fin.labels.length >= 6,
+  `contactos=${fin.contacts.length} conectores=${fin.contacts.reduce((s, c) => s + c.connectors, 0)} etiquetas=${fin.labels.length} (${(t0() - t).toFixed(0)} ms)`);
+check('volumen se conserva (pins ≈ agujeros)', Math.abs(volAfter - volBefore) / volBefore < 0.01, `${volBefore.toFixed(0)} -> ${volAfter.toFixed(0)}`);
+check('todas las piezas son sólidos válidos', fin.pieces.every((m) => m.status() === 'NoError' && m.genus() >= 0 && !m.isEmpty()));
+console.log('   montaje:', fin.assembly.slice(0, 4).map((s) => s.text).join(' | '), '...');
+
+// Clavijas sueltas
+fin = finalize(r.pieces, r.planes, { type: 'dowel', labels: false });
+check('clavijas sueltas', fin.extras.length > 0, `clavijas=${fin.extras.length}`);
+
+// Radial
+const center = boxCenter(box);
+r = radialCut([manifold.simplify(0)], { axis: 'z', center, sectors: 6, rings: 1, maxRadius: maxRadiusAround(box, 'z', center) });
+check('corte radial 6 gajos + 1 anillo', r.pieces.length >= 12, `piezas=${r.pieces.length}`);
+fin = finalize(r.pieces, r.planes, { type: 'pin' });
+check('conectores en radial', fin.contacts.filter((c) => c.connectors > 0).length >= 6, `contactos=${fin.contacts.length}`);
+
+// Modular automático: impresora pequeña 100x100x100
+t = t0();
+const printer = [100, 100, 100];
+const plan = searchPartition(manifold, { printer, beamWidth: 3 }, (m) => {});
+const applied = applyPartition(manifold, plan.cuts);
+const fits = applied.pieces.map((m) => fitsPrinter(m, printer).fits);
+check('modular: todas las piezas caben', fits.every(Boolean), `cortes=${plan.cuts.length} piezas=${applied.pieces.length} caben=${fits.filter(Boolean).length} (${(t0() - t).toFixed(0)} ms)`);
+fin = finalize(applied.pieces, applied.planes, { type: 'pin' });
+check('modular: conectores', fin.contacts.length >= applied.pieces.length - 1, `contactos=${fin.contacts.length}`);
+
+// Transformar después de cortar: los planos guardados deben seguir coincidiendo con las caras
+{
+  const cut = gridCut([manifold.simplify(0)], manifold.boundingBox(), [2, 1, 2], [0, 0, 0]);
+  const M = aroundPivot(mat4Mul(mat4Rotate('z', 30), mat4Scale([1.5, 0.8, 1.2])), [0, 0, 100]);
+  const moved = cut.pieces.map((p) => p.transform(M));
+  const planes = cut.planes.map((p) => transformPlane(p, M));
+  const f = finalize(moved, planes, { type: 'pin' });
+  const f0 = finalize(cut.pieces, cut.planes, { type: 'pin' });
+  check('transformar (rotar + escala no uniforme) conserva los contactos', f.contacts.length === f0.contacts.length && f.contacts.length > 0,
+    `contactos antes=${f0.contacts.length} después=${f.contacts.length}`);
+}
+
+process.exit(failures ? 1 : 0);
