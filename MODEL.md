@@ -167,6 +167,8 @@ Mensaje de la interfaz al worker: `{ id, cmd, args }`. Respuestas:
 | `merge` | `{ indices }` (índices de `snap.pieces`, 2 o más) | `{ merged, count }`: índice de la pieza unida en la nueva lista. Error si no se tocan | `MODEL` / `CUT` |
 | `finalize` | opciones de conector (el worker añade `shell` si el modelo está vaciado) | `stats` | `MODEL` / `CUT` / `DONE` |
 | `previewHollow` | `{ wall, maxCells? }` | `{ solidVolume, cavityVolume, cell, thin, minWall, pieces, positions, indices }`: cavidad de todas las piezas actuales, sin conectores; no cambia el estado | `MODEL` |
+| `saveProject` | `{ ui, name, silent? }` | `{ bytes, size }`: el `.cortes3d` (ZIP). No devuelve `snap` | con modelo |
+| `openProject` | `{ bytes }` | `{ name, savedAt, ui, stats }`. Sustituye todo el estado; si se guardó con el paso 4 hecho, lo regenera | cualquiera |
 | `unfinalize` | — | — | `DONE` |
 | `undo`, `reset` | — | — | con modelo |
 
@@ -185,7 +187,19 @@ Mensaje de la interfaz al worker: `{ id, cmd, args }`. Respuestas:
 ```
 Con conectores generados, `pieces` va ordenado por `number`. Las clavijas sueltas van al final y `markers[i].piece` ya apunta a ese orden.
 
-## 7. Flujo de cada operación
+## 7. Proyecto `.cortes3d`
+
+ZIP con:
+- `project.json`: `{ format: 'cortes3d', version: 1, name, savedAt, ui, state }`
+  - `ui`: `{ fields: { idDelCampo: valor }, tab, cutPlane: { position, quaternion }, modelInfo }`, es decir, todos los campos de la interfaz (`collectUI` / `applyUI` en `main.js`);
+  - `state`: `{ pieces (cantidad), planes, printer, margin, hollow (datos sin mallas), finalOpts }`.
+- `meshes/original.bin`, `meshes/piece_<i>.bin` y, si está vaciado, `meshes/solid.bin` y `meshes/cavity.bin`. Formato: cabecera `Uint32[numProp, nFloats, nÍndices, nMerges]` + `vertProperties` + `triVerts` + `mergeFromVert` + `mergeToVert` (`encodeMesh` / `decodeMesh`).
+
+Al abrir, todo se decodifica antes de tocar el estado; si algo falla, el proyecto actual queda intacto. Una versión más nueva del formato se rechaza con un mensaje.
+
+**Autoguardado:** IndexedDB del navegador, base `cortes3d`, almacén `autosave`, clave `last` → `{ name, savedAt, bytes, ui }`. Se guarda el proyecto entero tras cada comando de geometría (`GEOMETRY_CMDS`, con 1,5 s de espera) y solo `ui` al cambiar un ajuste.
+
+## 8. Flujo de cada operación
 
 1. **Cargar:** `readModelFile` junta todas las mallas del archivo en una sopa `Float32Array` (con sus transformaciones aplicadas). Después `buildManifold` repara, se escala según las unidades, se simplifica si supera `maxTris` y se apoya en la cama.
 2. **Transformar:** la interfaz construye la matriz (`mat4Scale`, `mat4Rotate` o `mat4Translate`, con `aroundPivot` en el centro del modelo) y el worker la aplica a `original` y a `pieces`. Con `dropToBed`, después vuelve a apoyar el modelo en `z = 0`.

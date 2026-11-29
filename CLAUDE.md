@@ -61,6 +61,11 @@ En el escritorio de Claude Code, la vista previa está en `.claude/launch.json` 
 - El visor usa `toCreasedNormals` (35°) para que las caras de corte se vean planas. `computeVertexNormals` sombrea mal las aristas vivas.
 - `piecesGroup.matrixAutoUpdate = false`: el gizmo del modelo mueve `piecesGroup.matrix` solo para la vista; la geometría real cambia cuando el worker aplica `transform`.
 
+## Proyectos y autoguardado
+- `src/engine/project.js` empaqueta y lee los `.cortes3d` (formato en MODEL.md §7). **Si añades estado nuevo** al worker o un campo nuevo a la interfaz, comprueba que se guarda y se restaura. Los campos con `id` dentro de `#sidebar` o `#toolbar` se guardan solos (`collectUI`); el estado del worker hay que añadirlo a `saveProject` / `openProject`.
+- Si cambia el formato de forma incompatible, sube `PROJECT_VERSION` y mantén la lectura de versiones anteriores.
+- El autoguardado llama a `saveProject` con `silent: true` para no tocar la barra de estado.
+
 ## Lanzadores (Mac y Windows)
 - `Iniciar Cortes 3D.command` (Mac) e `Iniciar Cortes 3D.bat` (Windows) comprueban Node (≥ 20.19 o ≥ 22.12, lo que pide Vite 8), instalan dependencias la primera vez y ejecutan `npx vite --open`.
 - `.gitattributes` fuerza CRLF en `.bat` y LF en `.command`. El `.bat` debe ser solo ASCII (sin acentos) para que cmd lo muestre bien. El `.command` necesita permiso de ejecución (`chmod +x`, git lo conserva).

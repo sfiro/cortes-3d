@@ -108,3 +108,9 @@ main { overflow: hidden; }
 .estimate:empty { display: none; }
 .estimate b { color: var(--accent); }
 .estimate .big { font-size: 15px; color: var(--good); font-weight: 700; }
+
+/* ---------- Proyecto: recuperar autoguardado ---------- */
+.recover { margin: 8px 0 2px; padding: 10px; border-radius: 8px; border: 1px solid var(--accent); background: rgba(41, 211, 198, .08); line-height: 1.45; }
+.recover b { color: var(--accent); }
+.autosave { color: var(--muted); font-size: 11px; background: rgba(24, 27, 34, .9); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.autosave:empty { display: none; }

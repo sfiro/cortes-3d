@@ -19,14 +19,21 @@
         <li data-go="secExport"><span>5</span>Exportar</li>
       </ol>
       <p id="nextHint" class="hint"></p>
+      <div id="recoverBox" class="recover" hidden>
+        <div id="recoverText"></div>
+        <div class="btns">
+          <button id="recoverYes" class="primary">Recuperar</button>
+          <button id="recoverNo" class="ghost">Descartar</button>
+        </div>
+      </div>
     </header>
 
     <!-- 1. Modelo -->
     <section id="secModel" data-step="1">
       <h2>1 · Modelo</h2>
       <label id="drop" class="drop">
-        <input type="file" id="file" accept=".stl,.obj,.3mf" hidden />
-        <span>Arrastra un <b>STL / OBJ / 3MF</b> o haz clic</span>
+        <input type="file" id="file" accept=".stl,.obj,.3mf,.cortes3d" hidden />
+        <span>Arrastra un <b>STL / OBJ / 3MF</b> o un proyecto <b>.cortes3d</b>, o haz clic</span>
       </label>
       <div class="row">
         <label>Unidades del archivo
@@ -42,6 +49,11 @@
         </label>
       </div>
       <button id="demo" class="ghost">Usar modelo de ejemplo</button>
+      <div class="btns">
+        <button id="projOpen" class="ghost" title="Abrir un proyecto .cortes3d guardado">📂 Abrir proyecto</button>
+        <button id="projSave" class="ghost" title="Guardar todo el trabajo en un archivo .cortes3d (Ctrl/Cmd+S)">💾 Guardar proyecto</button>
+      </div>
+      <input type="file" id="projFile" accept=".cortes3d" hidden />
       <div id="modelInfo" class="info"></div>
     </section>
 
@@ -267,6 +279,7 @@
       <button id="undo" title="Deshacer (Ctrl+Z)">↶ Deshacer</button>
       <button id="reset" title="Volver al modelo original">⟲ Reiniciar</button>
       <button id="frame" title="Encuadrar">⤢ Encuadrar</button>
+      <span id="autosaveInfo" class="autosave" title="El proyecto se guarda solo en este navegador después de cada cambio"></span>
       <label class="explode">Explosionar <input type="range" id="explode" min="0" max="100" value="0" /></label>
       <label class="explode" title="Corta la vista a una altura para ver el interior (100 = sin corte)">Sección <input type="range" id="section" min="0" max="100" value="100" /></label>
       <label class="explode" title="Muestra el hueco interior en naranja (con las piezas transparentes). Solo sin vista explosionada."><input type="checkbox" id="showCavities" checked /> Ver hueco</label>

@@ -54,6 +54,7 @@ async function run(cmd, args, label, transfer, fresh = false) {
     const res = await call(cmd, args, transfer);
     lastCmd = cmd;
     if (res.snap) applySnap(res.snap);
+    if (GEOMETRY_CMDS.has(cmd)) scheduleAutosave();
     setStatus(`${label}: listo en ${(res.ms / 1000).toFixed(1)} s` + (snap ? ` · ${snap.pieces.length} piezas` : ''));
     return res;
   } catch (err) {
@@ -180,7 +181,7 @@ function allowed(action) {
 function refreshButtons() {
   const st = updateSteps();
   const has = !!snap;
-  ['doManual', 'doGrid', 'doRadial', 'doModular', 'doFinal', 'exZip', 'ex3mf', 'reset', 'frame', 'sApply', 'sFit', 'mvApply', 'mvBed', 'rotApply', 'hPreview', 'hApply', 'hRemove'].forEach((id) => ($(id).disabled = !has || busy));
+  ['doManual', 'doGrid', 'doRadial', 'doModular', 'doFinal', 'exZip', 'ex3mf', 'reset', 'frame', 'sApply', 'sFit', 'mvApply', 'mvBed', 'rotApply', 'hPreview', 'hApply', 'hRemove', 'projSave'].forEach((id) => ($(id).disabled = !has || busy));
   $('undo').disabled = !snap?.canUndo || busy;
   $('exSel').disabled = !selection.size || busy || st !== STAGE.DONE;
   $('doMerge').disabled = selection.size < 2 || busy || st === STAGE.DONE || st === STAGE.EMPTY;
@@ -236,11 +237,12 @@ viewer.onPick = pick;
 // ---------- 1. Cargar modelo ----------
 async function loadFile(file) {
   if (busy) return setStatus('Espera a que termine la operación actual.', false, true);
+  if (/\.cortes3d$/i.test(file.name)) return openProjectFile(file);
   try {
     setStatus(`Leyendo ${file.name}…`, true);
     const positions = await readModelFile(file);
     const res = await run('load', { positions, indices: null, scale: num('units'), maxTris: num('maxTris') || 0 }, `Reparando ${file.name}`, [positions.buffer], true);
-    if (res) showModelInfo(file.name, res.result);
+    if (res) { projectName = file.name.replace(/\.[^.]+$/, ''); showModelInfo(file.name, res.result); }
   } catch (err) {
     setStatus(`Error al cargar ${file.name}: ${err.message}`, false, true);
   }
@@ -278,14 +280,14 @@ window.addEventListener('drop', (e) => {
   dragDepth = 0;
   drop.classList.remove('over');
   document.body.classList.remove('dragging');
-  const file = [...(e.dataTransfer?.files || [])].find((f) => /\.(stl|obj|3mf)$/i.test(f.name));
+  const file = [...(e.dataTransfer?.files || [])].find((f) => /\.(stl|obj|3mf|cortes3d)$/i.test(f.name));
   if (file) loadFile(file);
-  else if (e.dataTransfer?.files?.length) setStatus('Formato no soportado: usa STL, OBJ o 3MF.', false, true);
+  else if (e.dataTransfer?.files?.length) setStatus('Formato no soportado: usa STL, OBJ, 3MF o un proyecto .cortes3d.', false, true);
 });
 
 $('demo').onclick = async () => {
   const res = await run('load', {}, 'Generando ejemplo', [], true);
-  if (res) showModelInfo('Modelo de ejemplo', res.result);
+  if (res) { projectName = 'ejemplo'; showModelInfo('Modelo de ejemplo', res.result); }
 };
 
 // ---------- 1b. Mover · Rotar · Escalar ----------
@@ -509,6 +511,7 @@ $('pX').onclick = () => viewer.resetCutPlane('x');
 $('pY').onclick = () => viewer.resetCutPlane('y');
 $('pZ').onclick = () => viewer.resetCutPlane('z');
 window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveProjectFile(); return; }
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (e.key === 'w') setMode('translate');
   if (e.key === 'e') setMode('rotate');
@@ -631,6 +634,186 @@ $('exSel').onclick = () => {
 
 viewer.onPlaneChange = () => {};
 if (import.meta.env.DEV) window.viewer = viewer; // para depurar desde la consola
+// ---------- Proyecto: guardar, abrir y autoguardado ----------
+// Un proyecto .cortes3d guarda la geometría (sin pérdida, en el worker) y la configuración de la
+// interfaz (aquí). El autoguardado usa IndexedDB del navegador: tras cada cambio de geometría se
+// guarda el proyecto entero; al cambiar un ajuste solo se actualiza la configuración.
+
+let projectName = 'proyecto';
+const GEOMETRY_CMDS = new Set(['load', 'transform', 'hollow', 'unhollow', 'manual', 'grid', 'radial', 'modular',
+  'merge', 'finalize', 'unfinalize', 'undo', 'reset', 'openProject']);
+
+/** Configuración de la interfaz: todos los campos con id (salvo selectores de archivo) + extras. */
+function collectUI() {
+  const fields = {};
+  document.querySelectorAll('#sidebar input[id], #sidebar select[id], #toolbar input[id]').forEach((el) => {
+    if (el.type === 'file') return;
+    fields[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+  });
+  const cp = viewer.cutPlane;
+  return {
+    fields,
+    tab,
+    cutPlane: { position: cp.position.toArray(), quaternion: cp.quaternion.toArray() },
+    modelInfo: $('modelInfo').innerHTML,
+  };
+}
+
+function applyUI(ui) {
+  if (!ui) return;
+  for (const [id, v] of Object.entries(ui.fields || {})) {
+    const el = $(id);
+    if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+  }
+  if (ui.modelInfo) $('modelInfo').innerHTML = ui.modelInfo;
+  if (ui.cutPlane) {
+    viewer.cutPlane.position.fromArray(ui.cutPlane.position);
+    viewer.cutPlane.quaternion.fromArray(ui.cutPlane.quaternion);
+    viewer.cutPlane.updateMatrixWorld();
+  }
+  // Refrescar todo lo que depende de los campos
+  $('hOpts').hidden = !$('hEnabled').checked;
+  ['ox', 'oy', 'oz'].forEach((k) => ($(k + 'v').textContent = $(k).value + ' mm'));
+  document.querySelector(`#tabs [data-tab="${ui.tab || 'manual'}"]`)?.click();
+  viewer.setExplode(+$('explode').value / 100);
+  viewer.setSection(+$('section').value / 100);
+  viewer.showMarkers($('showMarkers').checked);
+  viewer.showBed($('showBed').checked, printer());
+  showCavity();
+  updateHollowUI();
+  updatePreview();
+  refreshButtons();
+}
+
+async function saveProjectFile() {
+  if (!snap) return setStatus('No hay nada que guardar: carga un modelo primero.', false, true);
+  const res = await run('saveProject', { ui: collectUI(), name: projectName }, 'Guardando proyecto').catch(() => null);
+  if (!res) return;
+  const file = `${projectName}.cortes3d`;
+  download(res.result.bytes, file, 'application/zip');
+  setStatus(`Proyecto guardado: ${file} (${(res.result.size / 1e6).toFixed(1)} MB).`);
+}
+
+async function openProjectBytes(bytes, label, uiOverride) {
+  const res = await run('openProject', { bytes }, label, [bytes.buffer], true).catch(() => null);
+  if (!res) return false;
+  projectName = res.result.name || 'proyecto';
+  applyUI(uiOverride || res.result.ui);
+  if (res.result.stats) reportConnectors(res.result.stats);
+  viewer.frame();
+  $('recoverBox').hidden = true;
+  setStatus(`Proyecto "${projectName}" abierto tal como se guardó${res.result.savedAt ? ` (${new Date(res.result.savedAt).toLocaleString()})` : ''}.`);
+  return true;
+}
+
+async function openProjectFile(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  await openProjectBytes(bytes, `Abriendo ${file.name}`);
+}
+
+$('projSave').onclick = saveProjectFile;
+$('projOpen').onclick = () => $('projFile').click();
+$('projFile').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) openProjectFile(f); };
+
+// --- Autoguardado (IndexedDB) ---
+const DB_NAME = 'cortes3d', STORE = 'autosave', KEY = 'last';
+function idb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbGet() {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const r = db.transaction(STORE).objectStore(STORE).get(KEY);
+    r.onsuccess = () => resolve(r.result || null);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function idbPut(value) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(value, KEY);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+async function idbDelete() {
+  const db = await idb();
+  return new Promise((resolve) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(KEY);
+    tx.oncomplete = () => resolve();
+  });
+}
+
+let autosaveTimer = null, autosaving = false, autosaveReady = false;
+function scheduleAutosave(delay = 1500) {
+  if (!autosaveReady) return; // hasta que se decida qué hacer con el autoguardado anterior
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(async () => {
+    if (!snap) return;
+    if (busy || autosaving) return scheduleAutosave(800);
+    autosaving = true;
+    try {
+      // Se llama al worker sin bloquear la interfaz (los comandos se atienden en orden)
+      const res = await call('saveProject', { ui: collectUI(), name: projectName, silent: true });
+      await idbPut({ name: projectName, savedAt: Date.now(), bytes: res.result.bytes, ui: collectUI() });
+      $('autosaveInfo').textContent = `Autoguardado ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    } catch (err) {
+      $('autosaveInfo').textContent = 'Autoguardado no disponible';
+      console.warn('Autoguardado:', err);
+    } finally {
+      autosaving = false;
+    }
+  }, delay);
+}
+
+// Al cambiar un ajuste solo se actualiza la configuración guardada (barato)
+let uiSaveTimer = null;
+document.addEventListener('change', (e) => {
+  if (!autosaveReady || !snap || !e.target.closest?.('#sidebar, #toolbar') || e.target.type === 'file') return;
+  clearTimeout(uiSaveTimer);
+  uiSaveTimer = setTimeout(async () => {
+    try {
+      const rec = await idbGet();
+      if (rec) await idbPut({ ...rec, ui: collectUI() });
+    } catch { /* sin autoguardado: no pasa nada */ }
+  }, 800);
+});
+
+// Al abrir la app: ¿hay un proyecto autoguardado?
+(async () => {
+  let rec = null;
+  try { rec = await idbGet(); } catch { /* IndexedDB no disponible (p. ej. modo privado) */ }
+  if (!rec) { autosaveReady = true; return; }
+  const when = new Date(rec.savedAt).toLocaleString();
+  $('recoverText').innerHTML = `Hay un proyecto guardado automáticamente: <b>${rec.name}</b><br>${when} · ${(rec.bytes.length / 1e6).toFixed(1)} MB<br>` +
+    '<span class="hint">Si cargas otro modelo sin recuperarlo, se reemplazará.</span>';
+  $('recoverBox').hidden = false;
+  $('recoverYes').onclick = async () => {
+    autosaveReady = true;
+    const ok = await openProjectBytes(new Uint8Array(rec.bytes), `Recuperando "${rec.name}"`, rec.ui);
+    if (!ok) $('recoverBox').hidden = false;
+  };
+  $('recoverNo').onclick = async () => {
+    await idbDelete().catch(() => {});
+    $('recoverBox').hidden = true;
+    autosaveReady = true;
+    setStatus('Autoguardado anterior descartado.');
+  };
+  // Si el usuario empieza otro trabajo sin decidir, el nuevo trabajo pasa a autoguardarse
+  const startFresh = () => { autosaveReady = true; $('recoverBox').hidden = true; };
+  $('demo').addEventListener('click', startFresh, { once: true });
+  $('file').addEventListener('change', startFresh, { once: true });
+  window.addEventListener('drop', startFresh, { once: true });
+})();
+
 refreshButtons();
 updatePreview();
 updateHollowUI();

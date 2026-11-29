@@ -55,7 +55,7 @@ La app sigue una **secuencia fija de 5 pasos**. Cada paso se desbloquea al compl
 **¿Por qué este orden?** Los conectores van en las caras de contacto entre piezas, y esas caras solo existen después de cortar. Un corte posterior partiría los pines, así que con el paso 4 hecho no se puede cortar. El vaciado va **antes** de cortar: se vacía el objeto entero y después se corta la cáscara. Cada cara de corte queda como un anillo del grosor de la pared; en el paso 4 cada conector se coloca en la pared con un pequeño **refuerzo** macizo, y las piezas siguen huecas. Transformar va antes de cortar para que todo se calcule con el tamaño y la orientación finales.
 
 ### 1. Modelo
-Arrastra un **STL, OBJ o 3MF** a cualquier parte de la ventana, o usa *Usar modelo de ejemplo*. Elige las *Unidades del archivo*, porque muchos escaneos vienen en metros o centímetros. La malla se repara automáticamente y se muestra un informe de lo que se corrigió. Si supera *Máx. triángulos*, se simplifica.
+Arrastra un **STL, OBJ o 3MF** a cualquier parte de la ventana, o usa *Usar modelo de ejemplo*. También puedes abrir un proyecto guardado (`.cortes3d`). Elige las *Unidades del archivo*, porque muchos escaneos vienen en metros o centímetros. La malla se repara automáticamente y se muestra un informe de lo que se corrigió. Si supera *Máx. triángulos*, se simplifica.
 
 ### 2. Preparar
 - **Impresora:** tamaño de la cama y margen de seguridad. Cada pieza muestra ✓ o ✗ según si cabe; se permite girarla sobre cualquiera de sus ejes. Esto se puede cambiar en cualquier paso.
@@ -90,6 +90,12 @@ Los modos se pueden combinar y repetir.
 - **Resumen:** indica cuántos conectores se pusieron y, si falta alguno, por qué y qué ajustar.
 - **Rayos X:** los conectores se resaltan a través de las piezas, pines en dorado y agujeros en rojo.
 
+### Guardar y retomar un proyecto
+- **💾 Guardar proyecto** (o `Ctrl/Cmd+S`) descarga un archivo **`.cortes3d`** con todo el trabajo: el modelo (ya reparado, escalado y rotado), el vaciado, las piezas y los cortes (incluidas las piezas unidas) y toda la configuración (impresora, conectores, cuadrícula, pestaña, plano manual…). Si el paso 4 estaba hecho, al abrir se regeneran los mismos conectores.
+- **📂 Abrir proyecto**, o arrastrar el `.cortes3d` a la ventana, deja la app exactamente como estaba. El archivo sirve en cualquier equipo (Mac o Windows).
+- **Autoguardado:** tras cada cambio, el proyecto se guarda solo en el navegador (arriba aparece "Autoguardado hh:mm"). Al volver a abrir la app te ofrece **Recuperar** o **Descartar**. Ese guardado vive solo en ese navegador y ese equipo; para llevar el trabajo a otro sitio usa el archivo.
+- Las mallas se guardan en el formato interno de Manifold, **sin pérdida**. El historial de *Deshacer* no se guarda. Tamaño orientativo: el escaneo de 80 cm vaciado y cortado en 14 piezas ocupa 7,3 MB.
+
 ### 5. Exportar
 - **ZIP de STL:** un STL por pieza (`pieza_01.stl`…), las clavijas y `montaje.txt` con el orden de montaje y las medidas.
 - **3MF:** un solo archivo con todas las piezas como objetos separados.
@@ -121,6 +127,7 @@ src/
     hollow.js        vaciado del modelo entero (vóxeles + transformada de distancia + levelSet)
     regions.js       elegir puntos dentro de una región 2D
     planes.js        utilidades de listas de planos (quitar duplicados)
+    project.js       proyecto .cortes3d: empaquetar y leer mallas sin pérdida
     modular.js       búsqueda automática de cortes (tipo Chopper)
     font.js          dígitos de 7 segmentos para grabar números
     geom.js          vectores, planos, matrices 4×4, PCA

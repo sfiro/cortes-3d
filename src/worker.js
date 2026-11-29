@@ -9,6 +9,7 @@ import { manualCut, gridCut, gridPlanes, radialCut, maxRadiusAround, mergePieces
 import { uniquePlanes } from './engine/planes.js';
 import { finalize } from './engine/connectors.js';
 import { innerCavity, hollowModel, DEFAULT_HOLLOW_OPTS } from './engine/hollow.js';
+import { packProject, unpackProject, decodeMesh } from './engine/project.js';
 import { searchPartition, applyPartition, fitsPrinter } from './engine/modular.js';
 import { boxCenter, boxSize, transformPlane, mat4Translate } from './engine/geom.js';
 
@@ -301,7 +302,69 @@ const handlers = {
     // Modelo vaciado: los conectores van en la pared con refuerzos, recortados al modelo macizo
     const shell = state.hollow ? { solid: state.hollow.solid } : null;
     state.final = finalize(state.pieces, state.planes, { ...opts, shell }, (t) => progress(id, t));
+    state.finalOpts = opts; // para guardarlo en el proyecto y regenerarlo igual al abrir
     return { ...state.final.stats, hollow: state.hollow && { wall: state.hollow.wall } };
+  },
+
+  /**
+   * Guarda el proyecto completo como .cortes3d (ZIP). 'ui' es la configuración de la interfaz.
+   * Las mallas van sin pérdida; el historial de Deshacer no se guarda.
+   */
+  saveProject({ ui, name, silent = false }, id) {
+    if (!state.original) throw new Error('No hay nada que guardar: carga un modelo primero.');
+    if (!silent) progress(id, 'Guardando proyecto…'); // el autoguardado no toca la barra de estado
+    const meshes = { original: state.original };
+    state.pieces.forEach((m, i) => (meshes[`piece_${i}`] = m));
+    if (state.hollow) { meshes.solid = state.hollow.solid; meshes.cavity = state.hollow.cavity; }
+    const json = {
+      name: name || 'proyecto',
+      savedAt: new Date().toISOString(),
+      ui,
+      state: {
+        pieces: state.pieces.length,
+        planes: state.planes,
+        printer: state.printer,
+        margin: state.margin,
+        hollow: state.hollow && { wall: state.hollow.wall, removedVolume: state.hollow.removedVolume, solidVolume: state.hollow.solidVolume, cell: state.hollow.cell, drains: state.hollow.drains },
+        finalOpts: state.final ? state.finalOpts : null,
+      },
+    };
+    const bytes = packProject(json, meshes, 1);
+    return { bytes, size: bytes.length };
+  },
+
+  /** Abre un .cortes3d y deja la app exactamente como estaba (el paso 4 se regenera igual). */
+  openProject({ bytes }, id) {
+    progress(id, 'Abriendo proyecto…');
+    const { json, meshes } = unpackProject(bytes);
+    const st = json.state || {};
+    // Decodificar todo antes de tocar el estado: si algo falla, el proyecto actual queda intacto
+    const original = decodeMesh(meshes.original);
+    const pieces = [];
+    for (let i = 0; i < (st.pieces || 0); i++) {
+      if (!meshes[`piece_${i}`]) throw new Error(`Falta la pieza ${i + 1} en el proyecto.`);
+      pieces.push(decodeMesh(meshes[`piece_${i}`]));
+    }
+    const hollow = st.hollow && meshes.solid && meshes.cavity
+      ? { ...st.hollow, solid: decodeMesh(meshes.solid), cavity: decodeMesh(meshes.cavity) } : null;
+    if (hollow) hollow.view = cavityBuffers(hollow.cavity);
+    clearHistory();
+    clearFinal();
+    free(state.pieces, state.original, state.hollow?.solid, state.hollow?.cavity);
+    state.original = original;
+    state.pieces = pieces.length ? pieces : [original.simplify(0)];
+    state.planes = st.planes || [];
+    state.printer = st.printer || state.printer;
+    state.margin = st.margin ?? state.margin;
+    state.hollow = hollow;
+    state.finalOpts = null;
+    if (st.finalOpts) {
+      progress(id, 'Regenerando conectores…');
+      const shell = state.hollow ? { solid: state.hollow.solid } : null;
+      state.final = finalize(state.pieces, state.planes, { ...st.finalOpts, shell }, (t) => progress(id, t));
+      state.finalOpts = st.finalOpts;
+    }
+    return { name: json.name, savedAt: json.savedAt, ui: json.ui || {}, stats: state.final?.stats ?? null };
   },
 
   /**
@@ -417,8 +480,9 @@ onmessage = async (e) => {
     await ready;
     const t = performance.now();
     const result = await handlers[cmd](args || {}, id);
-    const transfer = [];
-    const snap = state.original ? snapshot(transfer) : null;
+    const transfer = result?.bytes instanceof Uint8Array ? [result.bytes.buffer] : [];
+    // Guardar no cambia nada: no hace falta reenviar toda la geometría
+    const snap = state.original && cmd !== 'saveProject' ? snapshot(transfer) : null;
     postMessage({ id, type: 'done', result, snap, ms: performance.now() - t }, transfer);
   } catch (err) {
     console.error(err);

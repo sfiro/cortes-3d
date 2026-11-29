@@ -5,6 +5,7 @@ import { buildManifold, toBuffers } from '../src/engine/repair.js';
 import { manualCut, gridCut, radialCut, maxRadiusAround, mergePieces } from '../src/engine/cuts.js';
 import { finalize } from '../src/engine/connectors.js';
 import { hollowPiece, hollowModel } from '../src/engine/hollow.js';
+import { packProject, unpackProject, decodeMesh } from '../src/engine/project.js';
 import { searchPartition, applyPartition, fitsPrinter } from '../src/engine/modular.js';
 import { boxCenter, transformPlane, mat4Mul, mat4Rotate, mat4Scale, aroundPivot } from '../src/engine/geom.js';
 
@@ -164,6 +165,25 @@ check('modular: conectores', fin.contacts.length >= applied.pieces.length - 1, `
   };
   runMerge('macizo', manifold, false);
   runMerge('vaciado', hollowModel(manifold, { wall: 3 }).shell, true);
+}
+
+// Proyecto .cortes3d: guardar y abrir deja las mallas idénticas
+{
+  const hm = hollowModel(manifold, { wall: 3 });
+  const g = gridCut([hm.shell.simplify(0)], hm.shell.boundingBox(), [2, 1, 2], [0, 0, 0]);
+  const meshes = { original: hm.shell, solid: manifold, cavity: hm.cavity };
+  g.pieces.forEach((p, i) => (meshes[`piece_${i}`] = p));
+  const zip = packProject({ name: 'test', state: { planes: g.planes } }, meshes);
+  const { json, meshes: back } = unpackProject(zip);
+  const same = Object.keys(meshes).every((k) => {
+    const d = decodeMesh(back[k]);
+    return d.numTri() === meshes[k].numTri() && Math.abs(d.volume() - meshes[k].volume()) <= 1e-6 * Math.abs(meshes[k].volume());
+  });
+  const planesOk = JSON.stringify(json.state.planes) === JSON.stringify(g.planes);
+  let bad = false;
+  try { unpackProject(new Uint8Array([1, 2, 3, 4])); } catch { bad = true; }
+  check('proyecto .cortes3d: guardar y abrir deja todo idéntico', same && planesOk && bad,
+    `${Object.keys(meshes).length} mallas, ${(zip.length / 1e6).toFixed(2)} MB, planos ok=${planesOk}, archivo inválido rechazado=${bad}`);
 }
 
 process.exit(failures ? 1 : 0);
