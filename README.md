@@ -79,6 +79,7 @@ Los modos se pueden combinar y repetir.
 - **Cuadrícula:** N divisiones por eje y desplazamiento de los planos, con vista previa.
 - **Radial:** gajos alrededor del eje X, Y o Z, giro inicial y anillos concéntricos opcionales.
 - **Modular:** cortes automáticos hasta que todas las piezas caben en la impresora. Se ajustan el ancho del haz, los cortes diagonales y la preferencia entre menos piezas y costuras más pequeñas.
+- **Unir piezas:** selecciona 2 o más piezas vecinas (Shift+clic en el visor o en la lista) y pulsa *Unir piezas seleccionadas*. Vuelven a ser una sola pieza, sin costura, y solo se elimina el corte entre ellas; el resto sigue cortado y ahí no se pondrán conectores. Funciona también con modelos vaciados (los huecos se juntan). Si las piezas no comparten una cara de corte, la app avisa. Se puede deshacer, y la pieza unida se puede volver a cortar por el mismo plano.
 
 ### 4. Conectores y números
 - **Modelo vaciado:** las piezas quedan huecas y abiertas por la cara de corte (un anillo del grosor de la pared). Como un pin no cabe en 3 mm, cada conector lleva un **refuerzo**: un pequeño cilindro macizo pegado a la cara interior de la pared, solo alrededor del conector y recortado para no asomar del modelo. El número de pieza se graba en una pequeña placa igual, junto a la pared. El resto de la pieza sigue hueco.

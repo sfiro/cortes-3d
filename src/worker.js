@@ -5,7 +5,7 @@ import Module from 'manifold-3d';
 import wasmUrl from 'manifold-3d/manifold.wasm?url';
 import { setWasm, free } from './engine/context.js';
 import { buildManifold, toBuffers, simplifyTo } from './engine/repair.js';
-import { manualCut, gridCut, gridPlanes, radialCut, maxRadiusAround } from './engine/cuts.js';
+import { manualCut, gridCut, gridPlanes, radialCut, maxRadiusAround, mergePieces } from './engine/cuts.js';
 import { uniquePlanes } from './engine/planes.js';
 import { finalize } from './engine/connectors.js';
 import { innerCavity, hollowModel, DEFAULT_HOLLOW_OPTS } from './engine/hollow.js';
@@ -54,9 +54,26 @@ function ensureCutHappened(prevCount, msg) {
   throw new Error(`${msg} ${diag}`);
 }
 
-/** ¿Están ya hechos todos estos planos? (p. ej. repetir la misma cuadrícula tras "Deshacer paso 4") */
+/** ¿Atraviesa el plano alguna pieza actual? (su caja tiene esquinas a ambos lados) */
+function anyPieceStraddles(plane, tol = 0.01) {
+  return state.pieces.some((m) => {
+    const b = m.boundingBox();
+    let lo = Infinity, hi = -Infinity;
+    for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) {
+      const d = plane.normal[0] * x + plane.normal[1] * y + plane.normal[2] * z - plane.offset;
+      lo = Math.min(lo, d); hi = Math.max(hi, d);
+    }
+    return lo < -tol && hi > tol;
+  });
+}
+
+/**
+ * ¿Están ya hechos todos estos planos? (p. ej. repetir la misma cuadrícula tras "Deshacer paso 4").
+ * Un plano registrado vuelve a ser útil si alguna pieza lo atraviesa (p. ej. tras unir piezas).
+ */
 function alreadyCut(planes) {
-  return planes.length > 0 && uniquePlanes([...state.planes, ...planes]).length === uniquePlanes(state.planes).length;
+  return planes.length > 0 && uniquePlanes([...state.planes, ...planes]).length === uniquePlanes(state.planes).length &&
+    !planes.some((pl) => anyPieceStraddles(pl));
 }
 const ALREADY_CUT = 'Esos cortes ya están hechos: el modelo ya tiene esas piezas. Para cortarlo de otra forma, pulsa Deshacer (o Reiniciar) y vuelve a cortar.';
 
@@ -285,6 +302,20 @@ const handlers = {
     const shell = state.hollow ? { solid: state.hollow.solid } : null;
     state.final = finalize(state.pieces, state.planes, { ...opts, shell }, (t) => progress(id, t));
     return { ...state.final.stats, hollow: state.hollow && { wall: state.hollow.wall } };
+  },
+
+  /**
+   * Une las piezas seleccionadas en una sola (elimina el corte entre ellas). Antes del paso 4.
+   * Los planos se conservan: siguen separando al resto de piezas, y entre las piezas unidas ya no
+   * hay contacto, así que ahí no se pondrán conectores.
+   */
+  merge({ indices }) {
+    requireStage('cut');
+    const r = mergePieces(state.pieces, indices, { minVolume: minVolume() }); // valida antes de tocar el estado
+    pushHistory();
+    free(state.pieces);
+    state.pieces = r.pieces;
+    return { merged: r.merged, count: new Set(indices).size };
   },
 
   /**

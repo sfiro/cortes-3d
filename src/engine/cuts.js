@@ -245,3 +245,32 @@ export function maxRadiusAround(box, axis, center) {
 }
 
 export { boxCenter };
+
+/**
+ * Une varias piezas en una sola, eliminando los cortes que hay ENTRE ellas (las demás no cambian).
+ * Las piezas comparten exactamente la cara de corte, así que la unión booleana la hace desaparecer
+ * y la pieza queda continua. Si el modelo está vaciado, los huecos de ambas también se juntan.
+ *
+ * @param pieces   todas las piezas actuales
+ * @param indices  índices de las piezas a unir (2 o más)
+ * @returns { pieces (nueva lista), merged (índice de la pieza unida en la nueva lista) }
+ * @throws si las piezas no se tocan entre sí (no formarían una pieza continua)
+ */
+export function mergePieces(pieces, indices, { minVolume = 0 } = {}) {
+  const { Manifold } = M();
+  const sel = [...new Set(indices)].filter((i) => i >= 0 && i < pieces.length).sort((a, b) => a - b);
+  if (sel.length < 2) throw new Error('Selecciona al menos 2 piezas para unir.');
+  const union = Manifold.union(sel.map((i) => pieces[i]));
+  // Si no se tocan, la unión queda en varios trozos sueltos: no es una pieza.
+  const parts = decomposeAll([union], minVolume);
+  if (parts.length !== 1) {
+    free(parts);
+    throw new Error('Las piezas seleccionadas no se tocan entre sí (no comparten una cara de corte). Selecciona piezas vecinas.');
+  }
+  const out = [];
+  pieces.forEach((m, i) => {
+    if (i === sel[0]) out.push(parts[0]);
+    else if (!sel.includes(i)) out.push(m.simplify(0));
+  });
+  return { pieces: out, merged: sel[0] };
+}

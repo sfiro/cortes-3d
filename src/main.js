@@ -183,6 +183,8 @@ function refreshButtons() {
   ['doManual', 'doGrid', 'doRadial', 'doModular', 'doFinal', 'exZip', 'ex3mf', 'reset', 'frame', 'sApply', 'sFit', 'mvApply', 'mvBed', 'rotApply', 'hPreview', 'hApply', 'hRemove'].forEach((id) => ($(id).disabled = !has || busy));
   $('undo').disabled = !snap?.canUndo || busy;
   $('exSel').disabled = !selection.size || busy || st !== STAGE.DONE;
+  $('doMerge').disabled = selection.size < 2 || busy || st === STAGE.DONE || st === STAGE.EMPTY;
+  $('doMerge').textContent = selection.size >= 2 ? `Unir ${selection.size} piezas seleccionadas` : 'Unir piezas seleccionadas';
   $('undoFinal').hidden = st !== STAGE.DONE;
 }
 
@@ -517,6 +519,16 @@ $('doManual').onclick = () => {
   if (!allowed('cut')) return;
   const only = $('mOnly').checked && selection.size ? [...selection] : null;
   run('manual', { ...viewer.cutPlaneParams(), ...manualOpts(), only }, 'Cortando');
+};
+$('doMerge').onclick = async () => {
+  if (!allowed('cut')) return;
+  if (selection.size < 2) return setStatus('Selecciona al menos 2 piezas (Shift+clic).', false, true);
+  const n = selection.size;
+  const res = await run('merge', { indices: [...selection] }, `Uniendo ${n} piezas`).catch(() => null);
+  if (!res) return;
+  // Dejar seleccionada la pieza resultante
+  pick(res.result.merged, false);
+  setStatus(`${n} piezas unidas en una sola (pieza #${res.result.merged + 1}). El corte entre ellas ya no existe.`);
 };
 $('doGrid').onclick = () => {
   if (!allowed('cut')) return;

@@ -115,7 +115,8 @@ state = {
 - `final` siempre se calcula a partir de `pieces` y `planes`. Cualquier cambio en ellos lo borra (`clearFinal()`).
 - Cada entrada de `history` es una copia propia de las piezas. El `original` de una entrada solo se libera cuando ninguna otra entrada ni el estado actual lo usan.
 - Un corte que no aumenta el número de piezas se revierte (`ensureCutHappened`) y lanza un error explicativo, con diagnóstico (piezas antes/después, medidas, triángulos y estado de la malla).
-- Repetir planos ya cortados (`alreadyCut`) se rechaza antes de cortar, con un mensaje que explica cómo cambiar los cortes.
+- Repetir planos ya cortados (`alreadyCut`) se rechaza antes de cortar, con un mensaje que explica cómo cambiar los cortes. No se rechaza si alguna pieza atraviesa el plano (por ejemplo, tras unir piezas).
+- Unir piezas (`mergePieces`) no quita planos de `state.planes`: siguen separando al resto. Entre las piezas unidas ya no hay contacto, así que `finalize` no pone conectores ahí.
 
 ## 5. Etapas (máquina de estados)
 
@@ -125,7 +126,7 @@ stateDiagram-v2
   EMPTY --> MODEL: load
   MODEL --> MODEL: transform / setPrinter / reset
   MODEL --> CUT: manual / grid / radial / modular (si corta algo)
-  CUT --> CUT: más cortes
+  CUT --> CUT: más cortes / merge (unir piezas)
   CUT --> MODEL: undo (hasta 0 planos) / reset
   CUT --> DONE: finalize
   MODEL --> MODEL: hollow / unhollow
@@ -163,6 +164,7 @@ Mensaje de la interfaz al worker: `{ id, cmd, args }`. Respuestas:
 | `grid` | `{ counts:[nx,ny,nz], offsets:[ox,oy,oz] }` | — | `MODEL` / `CUT` |
 | `radial` | `{ axis, sectors, angleOffset, rings, centerOffset? }` | — | `MODEL` / `CUT` |
 | `modular` | `{ beamWidth, maxCuts, diagonals, connectorRadius, weights }` | — | `MODEL` / `CUT` |
+| `merge` | `{ indices }` (índices de `snap.pieces`, 2 o más) | `{ merged, count }`: índice de la pieza unida en la nueva lista. Error si no se tocan | `MODEL` / `CUT` |
 | `finalize` | opciones de conector (el worker añade `shell` si el modelo está vaciado) | `stats` | `MODEL` / `CUT` / `DONE` |
 | `previewHollow` | `{ wall, maxCells? }` | `{ solidVolume, cavityVolume, cell, thin, minWall, pieces, positions, indices }`: cavidad de todas las piezas actuales, sin conectores; no cambia el estado | `MODEL` |
 | `unfinalize` | — | — | `DONE` |
@@ -188,6 +190,7 @@ Con conectores generados, `pieces` va ordenado por `number`. Las clavijas suelta
 1. **Cargar:** `readModelFile` junta todas las mallas del archivo en una sopa `Float32Array` (con sus transformaciones aplicadas). Después `buildManifold` repara, se escala según las unidades, se simplifica si supera `maxTris` y se apoya en la cama.
 2. **Transformar:** la interfaz construye la matriz (`mat4Scale`, `mat4Rotate` o `mat4Translate`, con `aroundPivot` en el centro del modelo) y el worker la aplica a `original` y a `pieces`. Con `dropToBed`, después vuelve a apoyar el modelo en `z = 0`.
 3. **Cortar:** se llama a la función del motor y se agregan sus planos a `state.planes`.
+   **Unir:** `mergePieces` hace la unión booleana de las piezas seleccionadas y comprueba con `decomposeAll` que el resultado sea **un** sólido (si no, no se tocaban).
 4. **Modular:** `searchPartition` trabaja sobre una malla proxy simplificada (unos 6 000 triángulos) con búsqueda en haz; después `applyPartition` aplica esos cortes a la malla completa.
 5. **Vaciar (paso 2):** `hollowModel` calcula la cavidad (`innerCavity`: vóxeles → transformada de distancia → `levelSet`, sin burbujas sueltas diminutas), la resta del modelo y añade los agujeros de escape. Si la celda posible es mayor que pared/1,5, no vacía (`tooCoarse`) y devuelve `minWall`.
 6. **Conectores (paso 4):** `finalize` busca los contactos, elige puntos con `pickPoints` (punto más alejado del borde o k-means), mide el material a cada lado con `rayCast` y suma los pines y resta agujeros y números. Con un modelo vaciado, antes de eso añade un refuerzo macizo alrededor de cada conector. También calcula el orden de montaje.

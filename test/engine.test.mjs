@@ -2,7 +2,7 @@
 import Module from 'manifold-3d';
 import { setWasm, M } from '../src/engine/context.js';
 import { buildManifold, toBuffers } from '../src/engine/repair.js';
-import { manualCut, gridCut, radialCut, maxRadiusAround } from '../src/engine/cuts.js';
+import { manualCut, gridCut, radialCut, maxRadiusAround, mergePieces } from '../src/engine/cuts.js';
 import { finalize } from '../src/engine/connectors.js';
 import { hollowPiece, hollowModel } from '../src/engine/hollow.js';
 import { searchPartition, applyPartition, fitsPrinter } from '../src/engine/modular.js';
@@ -138,6 +138,32 @@ check('modular: conectores', fin.contacts.length >= applied.pieces.length - 1, `
   const outside = sh.pieces.reduce((a, m) => { const d = m.subtract(manifold); const v = Math.abs(d.volume()); return a + v; }, 0);
   const pinsVol = sh.stats.connectors * Math.PI * 2.5 * 2.5 * 9; // los pines sí sobresalen de su pieza (entran en la otra)
   check('los refuerzos quedan dentro del modelo original', outside < pinsVol * 1.2, `fuera=${outside.toFixed(0)} mm³ (pines ≈ ${pinsVol.toFixed(0)})`);
+}
+
+// Unir piezas: se elimina solo el corte entre las seleccionadas
+{
+  const runMerge = (label, base, shell) => {
+    const g = gridCut([base.simplify(0)], base.boundingBox(), [2, 2, 2], [0, 0, 0]);
+    const mb = base.boundingBox(); const mc = [0, 1, 2].map((k) => (mb.min[k] + mb.max[k]) / 2);
+    const side = g.pieces.map((p) => { const b = p.boundingBox(); return [0, 1, 2].map((k) => Math.sign((b.min[k] + b.max[k]) / 2 - mc[k])); });
+    const a = 0;
+    const nb = side.findIndex((c, i) => i !== a && c[0] === side[a][0] && c[1] === side[a][1] && c[2] !== side[a][2]);
+    const opp = side.findIndex((c) => c[0] !== side[a][0] && c[1] !== side[a][1] && c[2] !== side[a][2]);
+    const r = mergePieces(g.pieces, [a, nb]);
+    const before = g.pieces[a].volume() + g.pieces[nb].volume();
+    const after = r.pieces[r.merged].volume();
+    const opts = { type: 'pin', shell: shell ? { solid: manifold } : null };
+    const c0 = finalize(g.pieces, g.planes, opts).stats.contacts;
+    const c1 = finalize(r.pieces, g.planes, opts).stats.contacts;
+    let rejected = false;
+    try { mergePieces(g.pieces, [a, opp]); } catch { rejected = true; }
+    check(`unir piezas (${label}): 2 vecinas → 1, mismo volumen, un contacto menos`,
+      r.pieces.length === g.pieces.length - 1 && Math.abs(after - before) / before < 1e-3 && c1 === c0 - 1,
+      `piezas ${g.pieces.length}→${r.pieces.length} vol ${(before / 1000).toFixed(1)}→${(after / 1000).toFixed(1)} cm³ contactos ${c0}→${c1}`);
+    check(`unir piezas (${label}): rechaza piezas que no se tocan`, rejected);
+  };
+  runMerge('macizo', manifold, false);
+  runMerge('vaciado', hollowModel(manifold, { wall: 3 }).shell, true);
 }
 
 process.exit(failures ? 1 : 0);
