@@ -13,6 +13,7 @@ Cortes 3D es una app web estilo LuBan 3D que divide modelos 3D (sobre todo escan
 ## Comandos
 ```bash
 npm install
+npm start              # Vite en :5173 y abre el navegador
 npm run dev            # Vite en :5173
 npm test               # node test/engine.test.mjs (debe salir todo "OK")
 npm run build          # comprueba que compila
@@ -59,6 +60,11 @@ En el escritorio de Claude Code, la vista previa está en `.claude/launch.json` 
 - Arrastrar archivos: hay **un solo** manejador `drop` en `window`. Si se añade otro en un elemento hijo, el archivo se carga dos veces.
 - El visor usa `toCreasedNormals` (35°) para que las caras de corte se vean planas. `computeVertexNormals` sombrea mal las aristas vivas.
 - `piecesGroup.matrixAutoUpdate = false`: el gizmo del modelo mueve `piecesGroup.matrix` solo para la vista; la geometría real cambia cuando el worker aplica `transform`.
+
+## Lanzadores (Mac y Windows)
+- `Iniciar Cortes 3D.command` (Mac) e `Iniciar Cortes 3D.bat` (Windows) comprueban Node (≥ 20.19 o ≥ 22.12, lo que pide Vite 8), instalan dependencias la primera vez y ejecutan `npx vite --open`.
+- `.gitattributes` fuerza CRLF en `.bat` y LF en `.command`. El `.bat` debe ser solo ASCII (sin acentos) para que cmd lo muestre bien. El `.command` necesita permiso de ejecución (`chmod +x`, git lo conserva).
+- Si cambia la versión de Node que exige Vite, actualiza la comprobación en los dos lanzadores y `engines` en `package.json`.
 
 ## Git
 - Repositorio: `github.com/sfiro/cortes-3d` (público), rama `main`.

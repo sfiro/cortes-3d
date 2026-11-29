@@ -1,0 +1,5 @@
+# Finales de línea correctos en cada sistema
+* text=auto
+*.bat text eol=crlf
+*.command text eol=lf
+*.sh text eol=lf

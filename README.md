@@ -2,22 +2,38 @@
 
 App web para dividir modelos 3D grandes (escaneos, esculturas, figuras) en piezas que quepan en tu impresora, con conectores para ensamblarlas. Está inspirada en las funciones de LuBan 3D: corte manual, cuadrícula, radial y modular automático.
 
-Todo corre en el navegador, sin servidor. El cálculo geométrico usa [Manifold](https://github.com/elalish/manifold) compilado a WebAssembly, dentro de un Web Worker para que la interfaz no se congele.
+Todo el cálculo ocurre en tu navegador: los modelos no se suben a ningún sitio. El cálculo geométrico usa [Manifold](https://github.com/elalish/manifold) compilado a WebAssembly, dentro de un Web Worker para que la interfaz no se congele.
 
-## Inicio rápido
+## Cómo abrir la app (Mac y Windows)
 
-Requisitos: Node.js 18 o superior.
+La app corre en el navegador, pero necesita un pequeño servidor local; por eso no basta con abrir `index.html`. Para eso están los lanzadores de doble clic.
+
+**1. Instala Node.js (una sola vez).** Descarga la versión **LTS** desde [nodejs.org](https://nodejs.org/es/download) e instálala con las opciones por defecto. Hace falta la versión 20.19 o superior.
+
+**2. Consigue el proyecto.** Puedes clonarlo con git, o en GitHub pulsar **Code → Download ZIP** y descomprimirlo.
+
+**3. Haz doble clic en el lanzador:**
+
+| Sistema | Archivo | Notas |
+|---|---|---|
+| **Windows** | `Iniciar Cortes 3D.bat` | Si Windows muestra "Windows protegió su PC", pulsa *Más información → Ejecutar de todas formas*. |
+| **Mac** | `Iniciar Cortes 3D.command` | Si macOS dice que no puede abrirlo, haz **clic derecho → Abrir → Abrir** (solo la primera vez). |
+
+La primera vez instala lo necesario, lo que tarda alrededor de un minuto y requiere internet. Después se abre la app en tu navegador. **Deja abierta la ventana negra** mientras usas la app; para cerrarla, cierra esa ventana o pulsa `Ctrl+C`.
+
+Si prefieres la terminal, funciona igual en los dos sistemas:
 
 ```bash
-git clone https://github.com/sfiro/cortes-3d.git
-cd cortes-3d
 npm install
-npm run dev        # abre http://localhost:5173
+npm start          # abre http://localhost:5173 en el navegador
 ```
+
+## Para desarrollar
 
 | Comando | Qué hace |
 |---|---|
-| `npm run dev` | servidor de desarrollo con recarga automática |
+| `npm start` | servidor local y abre la app en el navegador |
+| `npm run dev` | servidor de desarrollo con recarga automática (sin abrir el navegador) |
 | `npm test` | pruebas del motor geométrico en Node |
 | `npm run build` | versión estática en `dist/`, que se puede publicar en cualquier hosting estático |
 | `npm run preview` | sirve la versión de `dist/` |
